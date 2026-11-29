@@ -15,7 +15,7 @@ class GitterAccessTokenDetector(RegexBasedDetector):
         return "Gitter Access Token"
 
     @property
-    def denylist(self) -> list[re.Pattern[str]]:
+    def denylist(self) -> list[re.Pattern]:
         return [
             # Gitter Access Token
             re.compile(

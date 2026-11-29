@@ -142,30 +142,17 @@ def _is_response_cache_excluded(model: str | None, kwargs: Mapping[str, object])
     )
 
 
-def _is_chat_completion_cached_dict(cached_result: Mapping[str, object]) -> bool:
-    obj: Final = cached_result.get("object")
-    if obj == "response":
-        return False
+def _is_chat_completion_cached_dict(cached_result: dict) -> bool:
     cached_id: Final = cached_result.get("id")
     if isinstance(cached_id, str) and cached_id.startswith("chatcmpl"):
         return True
+    obj: Final = cached_result.get("object")
     if isinstance(obj, str):
         return obj.startswith("chat.completion")
     return "choices" in cached_result
 
 
 _SSE_EVENT_DATA: Final = TypeAdapter(Mapping[str, object])
-
-
-_CACHED_CHOICES: Final = TypeAdapter(tuple[Mapping[str, object], ...])
-
-
-def _stored_finish_reason_indices(cached_result: Mapping[str, object]) -> frozenset[int]:
-    try:
-        choices: Final = _CACHED_CHOICES.validate_python(cached_result.get("choices"))
-    except ValidationError:
-        return frozenset()
-    return frozenset(index for index, choice in enumerate(choices) if choice.get("finish_reason") is not None)
 
 
 def _sse_event_data(line: str) -> Mapping[str, object] | None:
@@ -279,10 +266,6 @@ class _CacheControls(Protocol):
     def get(self, key: str, default: bool, /) -> object: ...
 
 
-def _caching_requested(kwargs: Mapping[str, object]) -> bool:
-    return (kwargs.get("caching", None) is None and litellm.cache is not None) or kwargs.get("caching", False) is True
-
-
 def _cache_reads_disabled(kwargs: Mapping[str, object]) -> bool:
     cache_controls: Final = require_attributes(kwargs.get("cache", {}), _CacheControls, "get")
     return cache_controls.get("no-cache", False) is True
@@ -339,7 +322,7 @@ def create_cache_write_task(write_factory: Callable[[], Awaitable[None]]) -> "as
     return task
 
 
-def _request_cache_key(request_kwargs: Mapping[str, object]) -> object:
+def _request_cache_key(request_kwargs: Mapping[str, Any]) -> str | None:
     """Read the caller-supplied ``cache_key`` off the request kwargs."""
     return request_kwargs.get("cache_key", None)
 
@@ -400,7 +383,7 @@ class LLMCachingHandler:
         self.async_streaming_chunks: list[object] = []
         self.sync_streaming_chunks: list[object] = []
         self.request_kwargs = _drop_logging_obj_from_kwargs(request_kwargs)
-        self.preset_cache_key: object = None
+        self.preset_cache_key: str | None = None
         self.original_function = original_function
         self.start_time = start_time
         if litellm.cache is not None and isinstance(litellm.cache.cache, RedisCache):
@@ -418,7 +401,7 @@ class LLMCachingHandler:
         logging_obj: LiteLLMLoggingObj,
         start_time: datetime.datetime,
         call_type: str,
-        kwargs: dict[str, object],
+        kwargs: dict[str, Any],
         args: tuple[object, ...] | None = None,
     ) -> CachingHandlerResponse | None:
         """
@@ -442,7 +425,6 @@ class LLMCachingHandler:
             None
         """
         if not self.reads_cache(model=model, kwargs=kwargs):
-            self._remember_skipped_read_cache_key(original_function=original_function, kwargs=kwargs, args=args or ())
             return None
         args = args or ()
         final_embedding_cached_response: EmbeddingResponse | None = None
@@ -519,7 +501,11 @@ class LLMCachingHandler:
         if _is_response_cache_excluded(model=model, kwargs=kwargs):
             self.request_kwargs = _drop_logging_obj_from_kwargs(kwargs)
             return False
-        return _caching_requested(kwargs) and not _cache_reads_disabled(kwargs)
+        return (
+            (kwargs.get("caching", None) is None and litellm.cache is not None) or kwargs.get("caching", False) is True
+        ) and (
+            not _cache_reads_disabled(kwargs)
+        )  # allow users to control returning cached responses from the completion function
 
     async def async_read_cache(
         self,
@@ -607,19 +593,13 @@ class LLMCachingHandler:
             )
             if new_kwargs.get("metadata") is None:
                 new_kwargs.pop("metadata", None)
-            if _cache_reads_disabled(new_kwargs):
-                self._remember_skipped_read_cache_key(original_function=original_function, kwargs=new_kwargs, args=())
-                return CachingHandlerResponse(cached_result=None)
-            self._remember_lookup_cache_key(new_kwargs)
             if new_kwargs.get("stream") is True and "cache_key" not in new_kwargs:
-                new_kwargs["cache_key"] = self.preset_cache_key or litellm.cache.get_cache_key(**new_kwargs)
+                new_kwargs["cache_key"] = litellm.cache.get_cache_key(**new_kwargs)
             self.request_kwargs = _drop_logging_obj_from_kwargs(new_kwargs)
             print_verbose("Checking Sync Cache")
             logging_obj.reset_caching_details()
             with response_cache_phase("get"):
-                cached_result = litellm.cache.get_cache(
-                    **_CacheCallKwargs(**new_kwargs, **self._known_cache_key_kwargs(new_kwargs))
-                )
+                cached_result = litellm.cache.get_cache(**_CacheCallKwargs(**new_kwargs))
             if is_response_without_output(cached_result):
                 verbose_logger.debug("LiteLLM Cache: cached response has no output, treating it as a miss")
                 return CachingHandlerResponse(cached_result=None)
@@ -682,31 +662,6 @@ class LLMCachingHandler:
 
     _sync_get_cache = sync_get_cache
 
-    def _remember_lookup_cache_key(self, call_kwargs: Mapping[str, object]) -> None:
-        cache: Final = litellm.cache
-        if cache is None or self.preset_cache_key is not None or cache.should_use_cache(**call_kwargs) is not True:
-            return
-        try:
-            self.preset_cache_key = _request_cache_key(call_kwargs) or cache.get_cache_key(
-                **{key: value for key, value in call_kwargs.items() if key != "cache_key"}
-            )
-        except Exception as key_error:  # noqa: BLE001  # like Cache.get_cache, an unkeyable request is just not cached
-            verbose_logger.debug("LiteLLM Cache: could not compute the cache key: %s", key_error)
-
-    def _remember_skipped_read_cache_key(
-        self, original_function: Callable[..., object], kwargs: Mapping[str, object], args: tuple[object, ...]
-    ) -> None:
-        if litellm.cache is None or not _caching_requested(kwargs) or not _cache_reads_disabled(kwargs):
-            return
-        call_kwargs: Final = {**kwargs, **convert_args_to_kwargs(original_function, args)}
-        if self.should_store_result_in_cache(original_function=original_function, kwargs=call_kwargs):
-            self._remember_lookup_cache_key(call_kwargs)
-
-    def _known_cache_key_kwargs(self, kwargs: Mapping[str, object]) -> Mapping[str, object]:
-        if self.preset_cache_key is None or "cache_key" in kwargs:
-            return {}
-        return {"cache_key": self.preset_cache_key}
-
     def handle_kwargs_input_list_or_str(self, kwargs: dict[str, object]) -> list[EmbeddingCacheInputElement]:
         """
         Handles the input of kwargs['input'] being a list or a string
@@ -767,7 +722,7 @@ class LLMCachingHandler:
 
         """
         embedding_all_elements_cache_hit: bool = False
-        remaining_list: Final[list[EmbeddingCacheInputElement]] = []
+        remaining_list: Final = []
         non_null_list: Final = []
         kwargs_input_as_list: Final = self.handle_kwargs_input_list_or_str(kwargs)
         for idx, cr in enumerate(cached_result):
@@ -896,7 +851,7 @@ class LLMCachingHandler:
         dict1: Final = _prompt_tokens_details_as_mapping(details1)
         dict2: Final = _prompt_tokens_details_as_mapping(details2)
 
-        merged: Final[dict[str, object]] = {}
+        merged: Final[dict] = {}
         for key in set(dict1.keys()) | set(dict2.keys()):
             v1 = dict1.get(key, 0)
             v2 = dict2.get(key, 0)
@@ -1011,12 +966,8 @@ class LLMCachingHandler:
             dispatch_success_logging(logging_obj, cached_result, start_time, end_time, False, False)
             return
 
-        if not logging_obj.claim_async_success_log():
-            return
-
         from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
 
-        logging_obj.mark_async_success_log_enqueued()
         GLOBAL_LOGGING_WORKER.ensure_initialized_and_enqueue(
             async_coroutine=logging_obj.async_success_handler(
                 result=cached_result,
@@ -1136,7 +1087,7 @@ class LLMCachingHandler:
         logging_obj: LiteLLMLoggingObj,
         model: str,
         args: tuple[object, ...],
-        custom_llm_provider: object = None,
+        custom_llm_provider: str | None = None,
     ) -> object:
         """
         Internal method to process the cached result
@@ -1172,7 +1123,6 @@ class LLMCachingHandler:
                 cached_result = convert_to_model_response_object(
                     response_object=cached_result,
                     model_response_object=ModelResponse(),
-                    preserve_stored_finish_reason=True,
                 )
         if (
             call_type == CallTypes.atext_completion.value or call_type == CallTypes.text_completion.value
@@ -1246,7 +1196,6 @@ class LLMCachingHandler:
                     cached_result = convert_to_model_response_object(
                         response_object=cached_result,
                         model_response_object=ModelResponse(),
-                        preserve_stored_finish_reason=True,
                     )
             else:
                 from litellm.responses.streaming_iterator import (
@@ -1309,7 +1258,6 @@ class LLMCachingHandler:
             model=model,
             custom_llm_provider="cached_response",
             logging_obj=logging_obj,
-            stored_finish_reason_indices=_stored_finish_reason_indices(cached_result),
         )
 
     async def async_set_cache(
@@ -1354,7 +1302,6 @@ class LLMCachingHandler:
         parent_otel_span: Final = get_parent_otel_span_from_kwargs(new_kwargs)
         new_kwargs["parent_otel_span"] = parent_otel_span
         # [OPTIONAL] ADD TO CACHE
-        lookup_cache_key: Final = self._known_cache_key_kwargs(new_kwargs)
         if self.should_store_result_in_cache(original_function=original_function, kwargs=new_kwargs):
             if (
                 isinstance(result, litellm.ModelResponse)
@@ -1379,13 +1326,10 @@ class LLMCachingHandler:
                             result_json,
                             dynamic_cache_object=self.dual_cache,
                             **new_kwargs,
-                            **lookup_cache_key,
                         )
                     )
             else:
-                create_cache_write_task(
-                    lambda: cache.async_add_cache(result, **_CacheCallKwargs(**new_kwargs, **lookup_cache_key))
-                )
+                create_cache_write_task(lambda: cache.async_add_cache(result, **_CacheCallKwargs(**new_kwargs)))
 
     def sync_set_cache(
         self,
@@ -1412,7 +1356,7 @@ class LLMCachingHandler:
 
         if self.should_store_result_in_cache(original_function=self.original_function, kwargs=new_kwargs):
             with response_cache_phase("set"):
-                litellm.cache.add_cache(result, **new_kwargs, **self._known_cache_key_kwargs(new_kwargs))
+                litellm.cache.add_cache(result, **new_kwargs)
 
         return
 
@@ -1550,7 +1494,7 @@ class LLMCachingHandler:
         self,
         logging_obj: LiteLLMLoggingObj,
         model: str,
-        kwargs: Mapping[str, object],
+        kwargs: dict[str, Any],
         cached_result: object,
         is_async: bool,
         is_embedding: bool = False,
@@ -1582,7 +1526,6 @@ class LLMCachingHandler:
             "proxy_server_request": kwargs.get("proxy_server_request", None),
             "stream_response": kwargs.get("stream_response", {}),
             "custom_llm_provider": custom_llm_provider,
-            "vertex_location": kwargs.get("vertex_location") or kwargs.get("vertex_ai_location"),
         }
 
         if litellm.cache is not None:

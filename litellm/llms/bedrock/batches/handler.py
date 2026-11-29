@@ -158,7 +158,7 @@ class BedrockBatchesHandler:
             aws_external_id=aws_external_id,
             aws_session_tags=aws_session_tags,
         )
-        creds: Final = BedrockBatchesConfig().resolve_credentials(auth_params, region, kwargs)
+        creds: Final = BedrockBatchesConfig().resolve_credentials(auth_params, region)
         control_plane_endpoint: Final = configured_bedrock_control_plane_endpoint(
             kwargs.get("aws_bedrock_control_plane_endpoint")
         )
@@ -329,7 +329,7 @@ class BedrockBatchesHandler:
         # BaseAWSLLM) lazily to avoid a circular import at module load.
         from litellm.llms.bedrock.batches.transformation import BedrockBatchesConfig
 
-        creds: Final = BedrockBatchesConfig().resolve_credentials(AwsAuthParams.model_validate(kwargs), region, kwargs)
+        creds: Final = BedrockBatchesConfig().resolve_credentials(AwsAuthParams.model_validate(kwargs), region)
         control_plane_endpoint: Final = configured_bedrock_control_plane_endpoint(
             kwargs.get("aws_bedrock_control_plane_endpoint")
         )

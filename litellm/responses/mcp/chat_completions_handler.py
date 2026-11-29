@@ -14,7 +14,6 @@ from litellm._internal_context import internal_sub_call
 from litellm.litellm_core_utils.allowed_tools_tool_choice import (
     allowed_tools_tool_choice_kept_on_follow_up,
     allowed_tools_tool_choice_with_gateway_tools_as_functions,
-    raise_if_mcp_tool_choice_forces_a_gateway_server,
 )
 from litellm.litellm_core_utils.hidden_params import HIDDEN_PARAMS_ATTR, set_hidden_params
 from litellm.litellm_core_utils.litellm_logging import Logging as LiteLLMLoggingObj
@@ -141,7 +140,6 @@ async def acompletion_with_mcp(
             _skip_mcp_handler=True,
             **kwargs,
         )
-    raise_if_mcp_tool_choice_forces_a_gateway_server(kwargs.get("tool_choice"), mcp_tools_with_litellm_proxy, model)
 
     context: Final = MCPRequestContext.resolve(kwargs=MappingProxyType({**kwargs, "model": model}), tools=tools)
     user_api_key_auth: Final[UserAPIKeyAuth | None] = context.user_api_key_auth
@@ -236,19 +234,19 @@ async def acompletion_with_mcp(
 
             def __init__(
                 self,
-                stream_wrapper: CustomStreamWrapper,
+                stream_wrapper,
                 messages,
                 tool_server_map,
-                user_api_key_auth: "UserAPIKeyAuth | None",
-                mcp_auth_header: str | None,
-                mcp_server_auth_headers: dict[str, dict[str, str]] | None,
-                oauth2_headers: dict[str, str] | None,
-                raw_headers: dict[str, str] | None,
-                litellm_call_id: str | None,
-                litellm_trace_id: str | None,
+                user_api_key_auth,
+                mcp_auth_header,
+                mcp_server_auth_headers,
+                oauth2_headers,
+                raw_headers,
+                litellm_call_id,
+                litellm_trace_id,
                 openai_tools,
                 base_call_args,
-                request_tags: list[str] | None,
+                request_tags,
             ):
                 self.stream_wrapper = stream_wrapper
                 self.messages = messages

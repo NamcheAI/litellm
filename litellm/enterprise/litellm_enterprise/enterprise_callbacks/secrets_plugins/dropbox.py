@@ -15,7 +15,7 @@ class DropboxDetector(RegexBasedDetector):
         return "Dropbox Token"
 
     @property
-    def denylist(self) -> list[re.Pattern[str]]:
+    def denylist(self) -> list[re.Pattern]:
         return [
             # Dropbox API secret
             re.compile(

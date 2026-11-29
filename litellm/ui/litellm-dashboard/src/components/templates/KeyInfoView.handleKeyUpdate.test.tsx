@@ -61,8 +61,7 @@ vi.mock("@/utils/dataUtils", () => ({
   formatNumberWithCommas: (n: any) => String(n),
 }));
 vi.mock("../key_info_utils", () => ({
-  extractLoggingSettings: () => [],
-  filterSensitiveMetadata: (m: any) => m ?? {},
+  extractLoggingSettings: () => ({}),
   formatMetadataForDisplay: (m: any) => JSON.stringify(m, null, 2),
   stripTagsFromMetadata: (m: any) => m,
 }));

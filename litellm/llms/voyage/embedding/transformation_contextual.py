@@ -9,18 +9,16 @@ from typing import Final
 import httpx
 from pydantic import ConfigDict, TypeAdapter
 
-from litellm.litellm_core_utils.core_helpers import require_get
 from litellm.litellm_core_utils.litellm_logging import Logging as LiteLLMLoggingObj
 from litellm.litellm_core_utils.url_utils import ensure_api_route
 from litellm.llms.base_llm.chat.transformation import BaseLLMException
 from litellm.llms.base_llm.embedding.transformation import BaseEmbeddingConfig
-from litellm.llms.voyage.common_utils import get_voyage_api_base, get_voyage_api_key
+from litellm.llms.voyage.common_utils import get_default_base_url, get_voyage_api_key
 from litellm.types.llms.openai import AllEmbeddingInputValues, AllMessageValues
 from litellm.types.utils import EmbeddingResponse, Usage
 
 _JSON_OBJECT: Final = TypeAdapter(Mapping[str, object], config=ConfigDict(hide_input_in_errors=True))
 _INT: Final = TypeAdapter(int)
-_DECODED_JSON: Final = TypeAdapter(object)
 
 
 class VoyageError(BaseLLMException):
@@ -28,7 +26,7 @@ class VoyageError(BaseLLMException):
         self,
         status_code: int,
         message: str,
-        headers: dict[str, object] | httpx.Headers = {},
+        headers: dict | httpx.Headers = {},
     ):
         self.status_code = status_code
         self.message = message
@@ -57,19 +55,19 @@ class VoyageContextualEmbeddingConfig(BaseEmbeddingConfig):
         api_base: str | None,
         api_key: str | None,
         model: str,
-        optional_params: dict[str, object],
-        litellm_params: dict[str, object],
+        optional_params: dict,
+        litellm_params: dict,
         stream: bool | None = None,
     ) -> str:
-        return ensure_api_route(get_voyage_api_base(api_base, api_key), "contextualizedembeddings")
+        return ensure_api_route(api_base or get_default_base_url(api_key), "contextualizedembeddings")
 
-    def get_supported_openai_params(self, model: str) -> list[str]:  # mutable-ok: base class signature
+    def get_supported_openai_params(self, model: str) -> list:  # mutable-ok: base class signature
         return ["encoding_format", "dimensions"]
 
     def map_openai_params(
         self,
-        non_default_params: dict[str, object],  # mutable-ok: base class signature
-        optional_params: dict[str, object],  # mutable-ok: base class signature
+        non_default_params: dict,  # mutable-ok: base class signature
+        optional_params: dict,  # mutable-ok: base class signature
         model: str,
         drop_params: bool,
     ) -> dict:  # mutable-ok: base class signature
@@ -86,14 +84,14 @@ class VoyageContextualEmbeddingConfig(BaseEmbeddingConfig):
 
     def validate_environment(
         self,
-        headers: dict[str, object],  # mutable-ok: base class signature
+        headers: dict,  # mutable-ok: base class signature
         model: str,
         messages: list[AllMessageValues],
-        optional_params: dict[str, object],
-        litellm_params: dict[str, object],
+        optional_params: dict,
+        litellm_params: dict,
         api_key: str | None = None,
         api_base: str | None = None,
-    ) -> dict[str, str]:
+    ) -> dict:
         return {
             "Authorization": f"Bearer {get_voyage_api_key(api_key)}",
         }
@@ -104,9 +102,9 @@ class VoyageContextualEmbeddingConfig(BaseEmbeddingConfig):
         self,
         model: str,
         input: AllEmbeddingInputValues | list[list[str]],
-        optional_params: dict[str, object],
-        headers: dict[str, object],
-    ) -> dict[str, object]:
+        optional_params: dict,
+        headers: dict,
+    ) -> dict:
         return {
             "inputs": [input] if isinstance(input, str) else input,
             "model": model,
@@ -136,9 +134,9 @@ class VoyageContextualEmbeddingConfig(BaseEmbeddingConfig):
         model_response: EmbeddingResponse,
         logging_obj: LiteLLMLoggingObj,
         api_key: str | None = None,
-        request_data: dict[str, object] = {},
-        optional_params: dict[str, object] = {},
-        litellm_params: dict[str, object] = {},
+        request_data: dict = {},
+        optional_params: dict = {},
+        litellm_params: dict = {},
     ) -> EmbeddingResponse:
         try:
             raw_response_json: Final = raw_response.json()
@@ -152,8 +150,7 @@ class VoyageContextualEmbeddingConfig(BaseEmbeddingConfig):
         model_response.data = raw_response_json.get("data")
         model_response.object = raw_response_json.get("object")
 
-        response_body: Final = require_get(_DECODED_JSON.validate_python(raw_response_json))
-        usage_payload: Final = _JSON_OBJECT.validate_python(response_body.get("usage", {}))
+        usage_payload: Final = _JSON_OBJECT.validate_python(raw_response_json.get("usage", {}))
         usage: Final = Usage(
             prompt_tokens=_INT.validate_python(usage_payload.get("total_tokens", 0) or 0),
             total_tokens=_INT.validate_python(usage_payload.get("total_tokens", 0) or 0),
@@ -161,9 +158,7 @@ class VoyageContextualEmbeddingConfig(BaseEmbeddingConfig):
         model_response.usage = usage
         return model_response
 
-    def get_error_class(
-        self, error_message: str, status_code: int, headers: dict[str, object] | httpx.Headers
-    ) -> BaseLLMException:
+    def get_error_class(self, error_message: str, status_code: int, headers: dict | httpx.Headers) -> BaseLLMException:
         return VoyageError(message=error_message, status_code=status_code, headers=headers)
 
     @staticmethod

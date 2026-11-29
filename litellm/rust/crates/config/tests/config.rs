@@ -20,14 +20,7 @@ fn config_debug_redacts_api_keys() {
 }
 
 #[rstest]
-fn rejects_malformed_yaml() {
-    assert!(matches!(
-        Config::from_yaml("model_list: ["),
-        Err(Error::Load(_))
-    ));
-}
-
-#[rstest]
+#[case::malformed_yaml("model_list: [")]
 #[case::missing_params("model_list: [{model_name: assistant}]")]
 #[case::missing_model("model_list: [{model_name: assistant, litellm_params: {api_key: key}}]")]
 #[case::provider_param_of_the_wrong_type(
@@ -55,23 +48,6 @@ fn loads_and_redacts_the_master_key(#[case] key: &str) {
         key
     );
     assert!(!format!("{config:?}").contains(key));
-}
-
-#[rstest]
-fn loads_and_redacts_the_litellm_license() {
-    let config =
-        Config::from_yaml("model_list: []\ngeneral_settings:\n  litellm_license: secret-license\n")
-            .unwrap();
-    assert_eq!(
-        config
-            .general_settings
-            .litellm_license
-            .as_ref()
-            .unwrap()
-            .expose(),
-        "secret-license"
-    );
-    assert!(!format!("{config:?}").contains("secret-license"));
 }
 
 #[rstest]
@@ -204,9 +180,11 @@ future_section:
     assert!(model.litellm_params.extra.contains_key("future_param"));
     assert!(model.additional_fields.contains_key("access_groups"));
     assert_eq!(config.router_settings.allowed_fails, Some(2));
-    assert_eq!(
-        config.router_settings.redis.redis_host.as_deref(),
-        Some("cache.internal")
+    assert!(
+        config
+            .router_settings
+            .additional_fields
+            .contains_key("redis_host")
     );
     assert!(
         config
@@ -431,7 +409,7 @@ fn a_pass_through_endpoint_reads_its_python_fields() {
     assert!(endpoint.additional_fields.contains_key("display_name"));
 }
 
-/// `pass_through_auth_enforced(endpoint)`, `endpoint.get("include_subpath", False) is True` and
+/// `endpoint.get("auth", True) is True`, `endpoint.get("include_subpath", False) is True` and
 /// `bool(forward_headers)`, as the proxy reads them.
 #[rstest]
 #[case::nothing_set("", true, false, false)]
@@ -443,11 +421,11 @@ fn a_pass_through_endpoint_reads_its_python_fields() {
 )]
 #[case::strings(
     "auth: 'true', include_subpath: 'true', forward_headers: 'false'",
-    true,
+    false,
     false,
     true
 )]
-#[case::numbers("auth: 1, include_subpath: 1, forward_headers: 0", true, false, false)]
+#[case::numbers("auth: 1, include_subpath: 1, forward_headers: 0", false, false, false)]
 fn pass_through_flags_read_like_python(
     #[case] flags: &str,
     #[case] auth: bool,
@@ -468,29 +446,6 @@ fn pass_through_flags_read_like_python(
     );
 }
 
-/// Expected values from pydantic 2.13.4 running `pass_through_auth_enforced` of BerriAI/litellm#51940:
-/// `TypeAdapter(bool).validate_python(endpoint.get("auth", True))`, or `True` where it raises.
-#[rstest]
-#[case::text_false("'false'", false)]
-#[case::no("'no'", false)]
-#[case::off("'off'", false)]
-#[case::text_zero("'0'", false)]
-#[case::zero("0", false)]
-#[case::padded_false("' false'", true)]
-#[case::unknown_word("maybe", true)]
-#[case::two("2", true)]
-#[case::null("null", true)]
-#[case::list("[]", true)]
-fn pass_through_auth_stays_on_unless_pydantic_reads_false(
-    #[case] auth: &str,
-    #[case] expected: bool,
-) {
-    let endpoint = pass_through(&format!(
-        "{{path: /x, target: https://t.example, auth: {auth}}}"
-    ));
-    assert_eq!(endpoint.auth, expected);
-}
-
 #[rstest]
 #[case::bool_true("true", true)]
 #[case::bool_false("false", false)]
@@ -499,7 +454,7 @@ fn pass_through_auth_stays_on_unless_pydantic_reads_false(
 #[case::number("1", false)]
 fn auth_flags_are_on_only_for_boolean_true(#[case] value: &str, #[case] expected: bool) {
     let config = Config::from_yaml(&format!(
-        "general_settings: {{enable_jwt_auth: {value}, enable_oauth2_auth: {value}, enable_oauth2_proxy_auth: {value}, allow_client_side_credentials: {value}}}"
+        "general_settings: {{enable_jwt_auth: {value}, enable_oauth2_auth: {value}, enable_oauth2_proxy_auth: {value}}}"
     ))
     .unwrap();
     let general = config.general_settings;
@@ -507,10 +462,9 @@ fn auth_flags_are_on_only_for_boolean_true(#[case] value: &str, #[case] expected
         [
             general.enable_jwt_auth,
             general.enable_oauth2_auth,
-            general.enable_oauth2_proxy_auth,
-            general.allow_client_side_credentials
+            general.enable_oauth2_proxy_auth
         ],
-        [expected; 4]
+        [expected; 3]
     );
 }
 

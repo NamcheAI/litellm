@@ -8,7 +8,7 @@ _apply_process_defaults()
 import threading
 import os
 
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 from typing import (
     Any,
     Callable,
@@ -95,7 +95,7 @@ input_callback: List[CALLBACK_TYPES] = []
 success_callback: List[CALLBACK_TYPES] = []
 failure_callback: List[CALLBACK_TYPES] = []
 service_callback: List[CALLBACK_TYPES] = []
-audit_log_callbacks: list[object] = []
+audit_log_callbacks: List[CALLBACK_TYPES] = []
 batch_line_item_callbacks: Sequence[CALLBACK_TYPES] = ()
 _custom_logger_compatible_callbacks_literal = Literal[
     "lago",
@@ -130,7 +130,6 @@ _custom_logger_compatible_callbacks_literal = Literal[
     "gcs_pubsub",
     "agentops",
     "anthropic_cache_control_hook",
-    "prefix_block_hashes",
     "generic_api",
     "resend_email",
     "sendgrid_email",
@@ -216,8 +215,6 @@ bedrock_request_metadata_fields: Optional[Sequence[str]] = (
     None  # allow-list of `user_api_key_*` fields (+ `spend_logs_metadata`) sent as Bedrock `requestMetadata`
 )
 vertex_request_label_fields: Optional[Sequence[str]] = None
-bedrock_session_tag_fields: Optional[Sequence[str]] = None
-bedrock_session_name_fields: Optional[Sequence[str]] = None
 store_audit_logs: bool | None = None
 skip_system_message_in_guardrail: bool = False
 skip_tool_message_in_guardrail: bool = False
@@ -427,7 +424,6 @@ autorouter_presets_url: str = os.getenv(
     "https://raw.githubusercontent.com/BerriAI/litellm/main/litellm/proxy/public_endpoints/autorouter_presets.json",
 )
 suppress_debug_info: bool = False
-include_litellm_headers: bool = True
 dynamodb_table_name: Optional[str] = None
 s3_callback_params: Optional[Dict] = None
 s3_audit_callback_params: Optional[Dict] = None
@@ -511,29 +507,7 @@ public_model_groups_links: dict[str, str | dict[str, object]] = {}
 #### REQUEST PRIORITIZATION #######
 priority_reservation: Optional[Dict[str, Union[float, "PriorityReservationDict"]]] = None
 if TYPE_CHECKING:
-    from .harness.evaluation import (
-        AgentInput as AgentInput,
-        AgentOutput as AgentOutput,
-        CheckResult as CheckResult,
-        CommandCheck as CommandCheck,
-        EvalAgent as EvalAgent,
-        EvalCheck as EvalCheck,
-        EvalOutput as EvalOutput,
-        EvalRun as EvalRun,
-        EvalScorecard as EvalScorecard,
-        EvalStatus as EvalStatus,
-        EvalSummary as EvalSummary,
-        EvalTarget as EvalTarget,
-        EvalTask as EvalTask,
-        JudgeCheck as JudgeCheck,
-        PredicateCheck as PredicateCheck,
-        aagent_eval as aagent_eval,
-        aagent_eval_attempt as aagent_eval_attempt,
-        agent_eval as agent_eval,
-    )
-
     priority_reservation_settings: Optional["PriorityReservationSettings"] = None
-    global_prompt_directory: str | None = None
 
 
 ######## Networking Settings ########
@@ -559,7 +533,7 @@ allowed_fails: int = 3
 allow_dynamic_callback_disabling: bool = True
 num_retries_per_request: Optional[int] = None  # for the request overall (incl. fallbacks + model retries)
 ####### SECRET MANAGERS #####################
-secret_manager_client: object | None = (
+secret_manager_client: Optional[Any] = (
     None  # list of instantiated key management clients - e.g. azure kv, infisical, etc.
 )
 _google_kms_resource_name: Optional[str] = None
@@ -685,7 +659,6 @@ nadir_models: Set = set()
 galadriel_models: Set = set()
 nvidia_nim_models: Set = set()
 nvidia_riva_models: Set = set()
-gnani_models: Final[set[str]] = set()  # mutable-ok: price reloads add keys to this registry in place
 soniox_models: Set = set()
 sambanova_models: Set = set()
 scaledown_models: Final[Set[str]] = set()  # Price reloads update this registry through existing references.
@@ -701,7 +674,6 @@ nebius_embedding_models: Set = set()
 aiml_models: Set = set()
 deepgram_models: Set = set()
 elevenlabs_models: Set = set()
-gradium_models: Final[set[str]] = set()  # mutable-ok: filled from the cost map at import time
 dashscope_models: Set = set()
 qwencloud_models: Set = set()
 qwen_ai_platform_models: Set = set()
@@ -711,11 +683,9 @@ darkbloom_models: Set = set()
 openinfer_models: Final[Set[str]] = set()
 kyma_models: Final[set[str]] = set()  # mutable-ok: populated when the shared model catalog loads
 streamlake_models: Final[Set[str]] = set()
-resetdata_models: Final[set[str]] = set()  # mutable-ok: populated when the shared model catalog loads
 wally_models: Final[Set[str]] = set()
 zerogpu_models: Final[Set[str]] = set()
 v0_models: Set = set()
-vispark_models: Final[Set[str]] = set()
 morph_models: Set = set()
 opencode_go_models: Final[set[str]] = set()  # mutable-ok: populated when the shared model catalog loads
 lambda_ai_models: Set = set()
@@ -744,7 +714,6 @@ transcribe_models: Set = set()
 gigachat_models: Set = set()
 llamagate_models: Set = set()
 coralbricks_models: Set[str] = set()
-perplexity_orchestrator_models: Final[set[str]] = set()  # mutable-ok: populated when the shared model catalog loads
 aiand_models: Set[str] = set()
 reducto_models: Set = set()
 bedrock_mantle_models: Set = set()
@@ -873,7 +842,7 @@ def _populate_provider_model_sets(model_cost_map: Mapping[str, Mapping[str, obje
             pass
         elif value.get("litellm_provider") == "bedrock" and not is_bedrock_pricing_only_model(key):
             bedrock_models.add(key)
-        elif value.get("litellm_provider") == "bedrock_converse" and not is_bedrock_pricing_only_model(key):
+        elif value.get("litellm_provider") == "bedrock_converse":
             bedrock_converse_models.add(key)
         elif value.get("litellm_provider") == "deepinfra":
             deepinfra_models.add(key)
@@ -959,8 +928,6 @@ def _populate_provider_model_sets(model_cost_map: Mapping[str, Mapping[str, obje
             nvidia_nim_models.add(key)
         elif value.get("litellm_provider") == "nvidia_riva":
             nvidia_riva_models.add(key)
-        elif value.get("litellm_provider") == "gnani":
-            gnani_models.add(key)
         elif value.get("litellm_provider") == "soniox":
             soniox_models.add(key)
         elif value.get("litellm_provider") == "sambanova":
@@ -991,8 +958,6 @@ def _populate_provider_model_sets(model_cost_map: Mapping[str, Mapping[str, obje
             deepgram_models.add(key)
         elif value.get("litellm_provider") == "elevenlabs":
             elevenlabs_models.add(key)
-        elif value.get("litellm_provider") == "gradium":
-            gradium_models.add(key)
         elif value.get("litellm_provider") == "heroku":
             heroku_models.add(key)
         elif value.get("litellm_provider") == "dashscope":
@@ -1015,16 +980,12 @@ def _populate_provider_model_sets(model_cost_map: Mapping[str, Mapping[str, obje
             kyma_models.add(key)
         elif value.get("litellm_provider") == "streamlake":
             streamlake_models.add(key)
-        elif value.get("litellm_provider") == "resetdata":
-            resetdata_models.add(key)
         elif value.get("litellm_provider") == "wally":
             wally_models.add(key)
         elif value.get("litellm_provider") == "zerogpu":
             zerogpu_models.add(key)
         elif value.get("litellm_provider") == "v0":
             v0_models.add(key)
-        elif value.get("litellm_provider") == "vispark":
-            vispark_models.add(key)
         elif value.get("litellm_provider") == "morph":
             morph_models.add(key)
         elif value.get("litellm_provider") == "opencode_go":
@@ -1077,8 +1038,6 @@ def _populate_provider_model_sets(model_cost_map: Mapping[str, Mapping[str, obje
             llamagate_models.add(key)
         elif value.get("litellm_provider") == "coralbricks":
             coralbricks_models.add(key)
-        elif value.get("litellm_provider") == "perplexity_orchestrator":
-            perplexity_orchestrator_models.add(key)
         elif value.get("litellm_provider") == "aiand":
             if is_hidden_as_retired(value):
                 aiand_models.discard(key)
@@ -1181,7 +1140,6 @@ model_list = list(
     | galadriel_models
     | nvidia_nim_models
     | nvidia_riva_models
-    | gnani_models
     | soniox_models
     | sambanova_models
     | scaledown_models
@@ -1196,7 +1154,6 @@ model_list = list(
     | nscale_models
     | deepgram_models
     | elevenlabs_models
-    | gradium_models
     | dashscope_models
     | qwencloud_models
     | qwen_ai_platform_models
@@ -1206,11 +1163,9 @@ model_list = list(
     | openinfer_models
     | kyma_models
     | streamlake_models
-    | resetdata_models
     | wally_models
     | zerogpu_models
     | v0_models
-    | vispark_models
     | morph_models
     | opencode_go_models
     | lambda_ai_models
@@ -1230,7 +1185,6 @@ model_list = list(
     | reducto_models
     | bedrock_mantle_models
     | coralbricks_models
-    | perplexity_orchestrator_models
     | aiand_models
     | set(clarifai_models)
 )
@@ -1238,7 +1192,7 @@ model_list = list(
 model_list_set = set(model_list)
 
 
-def _build_models_by_provider() -> dict[str, Collection[str]]:
+def _build_models_by_provider() -> dict:
     return {
         "openai": open_ai_chat_completion_models | open_ai_text_completion_models,
         "text-completion-openai": open_ai_text_completion_models,
@@ -1315,7 +1269,6 @@ def _build_models_by_provider() -> dict[str, Collection[str]]:
         "galadriel": galadriel_models,
         "nvidia_nim": nvidia_nim_models,
         "nvidia_riva": nvidia_riva_models,
-        "gnani": gnani_models,
         "soniox": soniox_models,
         "sambanova": sambanova_models | sambanova_embedding_models,
         "scaledown": scaledown_models,
@@ -1331,7 +1284,6 @@ def _build_models_by_provider() -> dict[str, Collection[str]]:
         "featherless_ai": featherless_ai_models,
         "deepgram": deepgram_models,
         "elevenlabs": elevenlabs_models,
-        "gradium": gradium_models,
         "heroku": heroku_models,
         "dashscope": dashscope_models,
         "qwencloud": qwencloud_models,
@@ -1343,11 +1295,9 @@ def _build_models_by_provider() -> dict[str, Collection[str]]:
         "openinfer": openinfer_models,
         "kyma": kyma_models,
         "streamlake": streamlake_models,
-        "resetdata": resetdata_models,
         "wally": wally_models,
         "zerogpu": zerogpu_models,
         "v0": v0_models,
-        "vispark": vispark_models,
         "morph": morph_models,
         "opencode_go": opencode_go_models,
         "lambda_ai": lambda_ai_models,
@@ -1373,14 +1323,13 @@ def _build_models_by_provider() -> dict[str, Collection[str]]:
         "gigachat": gigachat_models,
         "llamagate": llamagate_models,
         "coralbricks": coralbricks_models,
-        "perplexity_orchestrator": perplexity_orchestrator_models,
         "aiand": aiand_models,
         "reducto": reducto_models,
         "bedrock_mantle": bedrock_mantle_models,
     }
 
 
-models_by_provider: dict[str, Collection[str]] = _build_models_by_provider()
+models_by_provider: dict = _build_models_by_provider()
 
 # mapping for those models which have larger equivalents
 longer_context_model_fallback_dict: dict = {
@@ -1800,9 +1749,6 @@ if TYPE_CHECKING:
     )
     from .llms.parallel_ai.decisions.transformation import (
         ParallelAIDecisionsConfig as ParallelAIDecisionsConfig,
-    )
-    from .llms.litellm_proxy.decisions.transformation import (
-        LiteLLMProxyDecisionsConfig as LiteLLMProxyDecisionsConfig,
     )
     from .llms.openrouter.decisions.transformation import (
         OpenRouterDecisionsConfig as OpenRouterDecisionsConfig,

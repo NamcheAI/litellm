@@ -6,7 +6,7 @@ from typing import Final, Protocol, TypeVar, cast
 
 from litellm.rust_bridge.bindings import NativeBinding
 
-ResultT = TypeVar("ResultT")
+ResultT: Final = TypeVar("ResultT")
 
 
 class NativeDiagnosticProcessor(Protocol):

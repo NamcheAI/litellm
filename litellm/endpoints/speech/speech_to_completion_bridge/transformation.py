@@ -132,10 +132,10 @@ class SpeechToCompletionBridgeTransformationHandler:
         voice: str | Mapping[str, object] | None,
         optional_params: Mapping[str, object],
         litellm_params: Mapping[str, object],
-        headers: object,
+        headers: dict,
         litellm_logging_obj: "LiteLLMLoggingObj",
         custom_llm_provider: str,
-    ) -> dict[str, object]:
+    ) -> dict:
         self._validate_response_format(model, custom_llm_provider, optional_params)
         user_message: Final[ChatCompletionUserMessage] = {"role": "user", "content": input}
         return_kwargs: Final = {

@@ -1,36 +1,31 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Final
 
 from pydantic import JsonValue
 
 from litellm._logging import (
-    RUST_FIELDS_RECORD_ATTR,
     CorrelationContextFilter,
     DiagnosticProcessingFilter,
     session_id_var,
     set_session_id,
     set_trace_id,
     trace_id_var,
+    verbose_logger,
 )
 
 _REDACTION: Final = DiagnosticProcessingFilter()
 _CORRELATION: Final = CorrelationContextFilter()
 
 
-_LEVELS: Final = (logging.DEBUG, logging.INFO, logging.WARNING, logging.ERROR)
-_NOTHING: Final = logging.CRITICAL + 1
+def context() -> tuple[str, str]:
+    return session_id_var.get(), trace_id_var.get()
 
 
-def _floor(logger: logging.Logger) -> int:
-    return next((level for level in _LEVELS if logger.isEnabledFor(level)), _NOTHING)
-
-
-def context(loggers: Sequence[str]) -> tuple[tuple[str, str], tuple[int, ...]]:
-    """The request ids of the calling thread, and the lowest level each named logger takes."""
-    return (session_id_var.get(), trace_id_var.get()), tuple(_floor(logging.getLogger(name)) for name in loggers)
+def enabled(level: int) -> bool:
+    return verbose_logger.isEnabledFor(level)
 
 
 def _redis_timeout_line(level: int, message: str) -> tuple[int, str]:
@@ -49,7 +44,6 @@ def _redis_timeout_line(level: int, message: str) -> tuple[int, str]:
 
 
 def emit(
-    logger: str,
     level: int,
     message: str,
     pathname: str,
@@ -60,13 +54,12 @@ def emit(
 ) -> None:
     if fields.get("redis.failure") == "timeout":
         throttled_level, throttled_message = _redis_timeout_line(level, message)
-        _emit(logger, throttled_level, throttled_message, pathname, lineno, target, fields, correlation)
+        _emit(throttled_level, throttled_message, pathname, lineno, target, fields, correlation)
         return
-    _emit(logger, level, message, pathname, lineno, target, fields, correlation)
+    _emit(level, message, pathname, lineno, target, fields, correlation)
 
 
 def _emit(
-    name: str,
     level: int,
     message: str,
     pathname: str,
@@ -75,14 +68,13 @@ def _emit(
     fields: Mapping[str, JsonValue],
     correlation: tuple[str, str],
 ) -> None:
-    logger: Final = logging.getLogger(name)
-    if not logger.isEnabledFor(level):
+    if not enabled(level):
         return
     session_token: Final = set_session_id(correlation[0])
     trace_token: Final = set_trace_id(correlation[1])
     try:
-        record: Final = logger.makeRecord(
-            logger.name,
+        record: Final = verbose_logger.makeRecord(
+            verbose_logger.name,
             level,
             pathname,
             lineno,
@@ -92,12 +84,12 @@ def _emit(
             func=target,
             extra={
                 "rust_target": target,
-                RUST_FIELDS_RECORD_ATTR: dict(fields),
+                "rust_fields": dict(fields),
             },
         )
         _REDACTION.filter(record)
         _CORRELATION.filter(record)
-        logger.handle(record)
+        verbose_logger.handle(record)
     finally:
         trace_id_var.reset(trace_token)
         session_id_var.reset(session_token)

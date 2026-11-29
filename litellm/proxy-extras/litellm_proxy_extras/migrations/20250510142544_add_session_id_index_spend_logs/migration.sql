@@ -1,2 +1,3 @@
--- Built after migrate deploy by litellm_proxy_extras/request_log_indexes.py, never by a migration.
-SELECT 1;
+-- CreateIndex
+CREATE INDEX IF NOT EXISTS "LiteLLM_SpendLogs_session_id_idx" ON "LiteLLM_SpendLogs"("session_id");
+

@@ -87,7 +87,7 @@ class CustomSecretManager(BaseSecretManager):
     def __init__(
         self,
         secret_manager_name: str | None = None,
-        **kwargs: object,
+        **kwargs,
     ):
         """
         Initialize the CustomSecretManager.

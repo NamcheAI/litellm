@@ -1,4 +1,5 @@
-import hashlib
+import asyncio
+from dataclasses import replace
 from typing import Annotated, Final
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
@@ -16,13 +17,12 @@ from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.anthropic_endpoints.claude_code_endpoints.claude_code_skill_access import resolve_skill_visibility
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.deps.repositories import PluginUploadRepositoryDep, SkillSubmissionRepositoryDep
+from litellm.proxy.discovery_endpoints.agent_skills_archive import build_agent_skill_archive
 from litellm.proxy.discovery_endpoints.skill_hub_endpoints import (
-    prepare_skill_replacement,
-    skill_archive_payload,
+    prepare_skill_publication,
     skill_metadata_response,
     skill_proposal_response,
     skill_publication_response,
-    updated_skill_manifest,
 )
 from litellm.proxy.discovery_endpoints.skill_hub_mutations import (
     SkillMutationError,
@@ -36,6 +36,7 @@ from litellm.proxy.discovery_endpoints.skill_hub_mutations import (
 from litellm.proxy.discovery_endpoints.skill_import import MAX_IMPORT_BYTES
 from litellm.repositories.plugin_publication import resolve_plugin_version
 from litellm.types.proxy.skill_hub import (
+    SkillHubMetadata,
     SkillHubRejection,
     SkillHubReviewResponse,
     SkillHubSubmission,
@@ -133,24 +134,28 @@ async def download_submission(
     submissions: SkillSubmissionRepositoryDep,
     caller: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
 ) -> Response:
-    """Download an owned proposal as a private ZIP, preserving legacy packages without portable frontmatter."""
+    """Download an owned proposal as a private portable ZIP. Legacy nonportable archives return 404."""
     owner: Final = _owner(caller)
     store: Final = _store(submissions)
     submission: Final = await store.get(submission_id, owner)
     if submission is None:
         raise HTTPException(404, "Skill submission not found")
     content: Final = await store.get_archive(submission_id, owner)
-    if content is None:
-        raise HTTPException(404, "This submission has no stored archive")
-    payload: Final = await skill_archive_payload(content, submission.plugin_name)
+    archive: Final = (
+        await asyncio.to_thread(build_agent_skill_archive, content, plugin_name=submission.plugin_name)
+        if content is not None
+        else None
+    )
+    if archive is None:
+        raise HTTPException(404, "This submission has no portable Agent Skills archive")
     return Response(
-        payload,
+        archive.content,
         media_type="application/zip",
         headers={
             "Content-Disposition": f'attachment; filename="{submission.plugin_name}.zip"',
             "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
-            "ETag": f'"sha256:{hashlib.sha256(payload).hexdigest()}"',
+            "ETag": f'"{archive.digest}"',
         },
     )
 
@@ -279,7 +284,7 @@ async def edit_submission(
     uploads: PluginUploadRepositoryDep,
     caller: Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)],
 ) -> SkillHubSubmission:
-    """Update supplied proposal metadata. Omit/null version uses automatic versioning on approval."""
+    """Replace a pending proposal's metadata, preserving files. Only its original submitting user may edit."""
     owner: Final = _editor(caller)
     store: Final = _store(submissions)
     submission: Final = await _editable(
@@ -288,8 +293,15 @@ async def edit_submission(
     publication: Final = PluginPublication(
         name=submission.plugin_name,
         version=body.version,
-        description=body.description if "description" in body.model_fields_set else submission.proposal.description,
-        manifest=updated_skill_manifest(request, submission.plugin_name, submission.proposal.manifest, body),
+        description=body.description,
+        manifest={
+            **{
+                key: value
+                for key, value in submission.proposal.manifest.items()
+                if key not in SkillHubMetadata.model_fields
+            },
+            **body.model_dump(exclude={"expected_revision"}, exclude_none=True),
+        },
         created_by=owner,
     )
     result: Final = await store.edit(submission_id, owner, body.expected_revision, publication)
@@ -303,12 +315,9 @@ async def edit_submission_archive(
     submissions: SkillSubmissionRepositoryDep,
     uploads: PluginUploadRepositoryDep,
     caller: Annotated[UserAPIKeyAuth, Depends(archive_writer)],
-    file: Annotated[UploadFile, File(description="Replacement ZIP retaining the registered and declared skill names")],
+    file: Annotated[UploadFile, File(description="Replacement Agent Skills ZIP with the same declared skill name")],
     expected_revision: Annotated[int, Form(ge=0)],
-    version: Annotated[
-        str | None,
-        Form(description="Explicit SemVer, or omit/send empty for automatic versioning on approval"),
-    ] = None,
+    version: Annotated[str | None, Form()] = None,
 ) -> SkillHubSubmission:
     """Replace a pending proposal's files using the upload limits. Only its original submitting user may edit."""
     owner: Final = _editor(caller)
@@ -317,7 +326,11 @@ async def edit_submission_archive(
     content: Final = await file.read(MAX_IMPORT_BYTES + 1)
     if len(content) > MAX_IMPORT_BYTES:
         raise HTTPException(413, "Skill ZIP must be 10 MiB or smaller")
-    publication: Final = await prepare_skill_replacement(request, content, submission.proposal, version, owner)
+    archive: Final = await asyncio.to_thread(build_agent_skill_archive, content)
+    if archive is None or archive.declared_name != submission.plugin_name:
+        raise HTTPException(422, "Replacement SKILL.md must declare the existing skill name and a description")
+    prepared: Final = await prepare_skill_publication(request, archive, version, None, owner)
+    publication: Final = replace(prepared, manifest={**submission.proposal.manifest, **prepared.manifest})
     result: Final = await store.edit(submission_id, owner, expected_revision, publication)
     return _response(request, _changed(result), caller)
 

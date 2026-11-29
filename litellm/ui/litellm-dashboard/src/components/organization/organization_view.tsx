@@ -403,17 +403,17 @@ const OrganizationInfoView: React.FC<OrganizationInfoProps> = ({
         title={t("organizations.view.addMember.title")}
         roles={[
           {
-            label: t("organizations.view.editMember.roles.orgAdmin"),
+            label: "org_admin",
             value: "org_admin",
             description: t("organizations.view.addMember.roles.orgAdmin"),
           },
           {
-            label: t("organizations.view.editMember.roles.internalUser"),
+            label: "internal_user",
             value: "internal_user",
             description: t("organizations.view.addMember.roles.internalUser"),
           },
           {
-            label: t("organizations.view.editMember.roles.internalUserViewer"),
+            label: "internal_user_viewer",
             value: "internal_user_viewer",
             description: t("organizations.view.addMember.roles.internalUserViewer"),
           },

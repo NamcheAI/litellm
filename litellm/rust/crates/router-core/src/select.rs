@@ -1,21 +1,19 @@
 //! Selection: resolve a name, filter its deployments in the order of
 //! `Router._core_async_get_healthy_deployments` (team, web search, cooldown, blocked, plugins,
 //! pre-call checks, tags, order, retry skips), then pick one with the strategy. Simple-shuffle is
-//! native (`router_strategy/simple_shuffle.py`); other strategies go through `RouterHost::select`.
+//! native (`router_strategy/simple_shuffle.py`); other strategies go through `Host::select`.
 
 use std::{collections::BTreeMap, sync::Arc};
 
 use parking_lot::Mutex;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
-use litellm_router_types::RoutingStrategy;
-
 use crate::{
-    Call, RouterStateSnapshot,
-    config::Op,
+    Core, RouterStateSnapshot,
+    config::{Op, RoutingStrategy},
     error::Error,
     health_routing::WhenAllUnhealthy,
-    host::{RouterHost, RouterRequest, RoutingContext, SelectStage},
+    host::{RouterRequest, RoutingContext, SelectStage},
     registry::{Deployment, Registry, ResolveKind},
     resolve::{Caller, resolve_request},
     strategy::{StrategyScope, request_override, routing_context},
@@ -73,12 +71,9 @@ pub struct Candidates {
     pub name: String,
     pub model_group: String,
     pub kind: ResolveKind,
-    /// Every deployment the caller may use (after the team filter), less the batch-only ones it skips.
+    /// Every deployment the caller may use (after the team filter).
     pub all: Vec<Arc<Deployment>>,
     pub healthy: Vec<Arc<Deployment>>,
-    /// The call skips the group's batch-only deployments, decided before a capability filter
-    /// drops any of the group's other deployments.
-    pub skips_batch_only: bool,
     /// The provider-prefixed spelling the name resolved under (`get_pattern`), when the host
     /// was asked for one.
     pub wildcard_request: Option<String>,
@@ -97,15 +92,6 @@ impl Candidates {
             model: self.failed_model(registry),
             request_ids: Some(self.all.iter().map(|d| d.id.clone()).collect()),
         }
-    }
-
-    /// How many of `all` the request can route to: a call outside the batch and file APIs does
-    /// not count the batch-only deployments it skips.
-    pub(crate) fn routable(&self) -> usize {
-        if self.skips_batch_only {
-            return self.all.iter().filter(|d| !d.serves_only_batches()).count();
-        }
-        self.all.len()
     }
 
     pub(crate) fn failed_model(&self, registry: &Registry) -> String {
@@ -265,37 +251,7 @@ fn without_deployments_that_cannot_batch(
         .collect()
 }
 
-pub(crate) fn skips_batch_only(request: &RouterRequest, pool: &[Arc<Deployment>]) -> bool {
-    !request.batch_create
-        && !request.batch_api
-        && !pinned_to_batch_only(request, pool)
-        && pool.iter().any(|d| !d.serves_only_batches())
-}
-
-fn pinned_to_batch_only(request: &RouterRequest, pool: &[Arc<Deployment>]) -> bool {
-    request
-        .pinned_deployment_id
-        .as_deref()
-        .is_some_and(|pinned| {
-            pool.iter()
-                .any(|d| d.id == pinned && d.serves_only_batches())
-        })
-}
-
-fn without_batch_only_deployments(
-    skips_batch_only: bool,
-    healthy: Vec<Arc<Deployment>>,
-) -> Vec<Arc<Deployment>> {
-    if !skips_batch_only {
-        return healthy;
-    }
-    healthy
-        .into_iter()
-        .filter(|d| !d.serves_only_batches())
-        .collect()
-}
-
-impl<H: RouterHost> Call<'_, H> {
+impl Core {
     fn context<'a>(
         &'a self,
         snapshot: &'a RouterStateSnapshot,
@@ -308,6 +264,7 @@ impl<H: RouterHost> Call<'_, H> {
         RoutingContext {
             registry: &snapshot.registry,
             settings: &snapshot.settings,
+            health: &self.health,
             request,
             op,
             model_group,
@@ -369,8 +326,6 @@ impl<H: RouterHost> Call<'_, H> {
             endpoint,
             requested: inputs.requested.as_deref().unwrap_or(name),
             wildcard_request: wildcard_request.as_deref(),
-            refuse_cross_group_litellm_model: !inputs.count_only
-                && snapshot.settings.enable_cross_model_group_collision_check,
         };
         let resolution = resolve_request(
             registry,
@@ -379,7 +334,7 @@ impl<H: RouterHost> Call<'_, H> {
             caller,
             default_target,
             snapshot.settings.dynamic.default_ref(),
-            self.health().timestamp(),
+            self.health.timestamp(),
         )?
         .ok_or_else(|| Error::UnknownModel {
             // The name `_common_checks_available_deployment` looked for, past the alias.
@@ -402,12 +357,6 @@ impl<H: RouterHost> Call<'_, H> {
                     _ => resolution.group.clone(),
                 },
             });
-        }
-        let skip_batch_only = skips_batch_only(request, &all);
-        let listed =
-            request.pass_through == Some(PassThrough::Listed) && !resolution.kind.is_single();
-        if !resolution.kind.is_single() && !listed {
-            all = without_batch_only_deployments(skip_batch_only, all);
         }
         // `filter_web_search_deployments` runs before `request_deployments` is read, so every later
         // stage sees the group without the deployments it dropped.
@@ -443,6 +392,8 @@ impl<H: RouterHost> Call<'_, H> {
                 all = capable;
             }
         }
+        let listed =
+            request.pass_through == Some(PassThrough::Listed) && !resolution.kind.is_single();
         if listed {
             all.retain(|d| uses_pass_through(d));
             if all.is_empty() {
@@ -462,11 +413,13 @@ impl<H: RouterHost> Call<'_, H> {
         // A deployment named by its id is served even while it cools down
         // (`get_deployment_by_model_id` returns before the cooldown filter).
         let settings = &snapshot.settings;
-        let cooling = if resolution.kind.is_single() || all.is_empty() {
+        let cooling = if resolution.kind.is_single() {
             Vec::new()
         } else {
-            let ids: Vec<String> = all.iter().map(|d| d.id.clone()).collect();
-            self.health().cooling(&ids, !skip_batch_only).await?
+            // `async_get_cooldown_deployments` reads every deployment's, as one throttled batch.
+            self.health
+                .active_cooldowns(&snapshot.registry.ids())
+                .await?
         };
         // Health-check filtering runs before the cooldown filter, except for a deployment named
         // by its id and the healthy count a retry decision reads.
@@ -478,7 +431,7 @@ impl<H: RouterHost> Call<'_, H> {
             } else {
                 WhenAllUnhealthy::KeepAll
             };
-            self.health()
+            self.health
                 .health_check_filter(settings, all.clone(), when_all_unhealthy)
                 .await
         };
@@ -551,8 +504,7 @@ impl<H: RouterHost> Call<'_, H> {
             let healthy = if resolution.kind.is_single() {
                 healthy
             } else {
-                let healthy = without_deployments_that_cannot_batch(request, &all, healthy);
-                without_batch_only_deployments(skip_batch_only, healthy)
+                without_deployments_that_cannot_batch(request, &all, healthy)
             };
             return Ok(Candidates {
                 name: name.to_owned(),
@@ -560,7 +512,6 @@ impl<H: RouterHost> Call<'_, H> {
                 kind: resolution.kind,
                 all,
                 healthy,
-                skips_batch_only: skip_batch_only,
                 wildcard_request,
                 served_as: None,
             });
@@ -599,7 +550,6 @@ impl<H: RouterHost> Call<'_, H> {
                 kind: resolution.kind,
                 all,
                 healthy,
-                skips_batch_only: skip_batch_only,
                 wildcard_request,
                 served_as: None,
             });
@@ -779,7 +729,6 @@ impl<H: RouterHost> Call<'_, H> {
             kind: resolution.kind,
             all,
             healthy,
-            skips_batch_only: skip_batch_only,
             wildcard_request,
             served_as: None,
         })
@@ -950,80 +899,5 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(picked.id, "b");
-    }
-
-    fn declared(id: &str, params: serde_json::Value, mode: &str) -> Arc<Deployment> {
-        let spec: DeploymentSpec = serde_json::from_value(json!({
-            "model_name": "g", "litellm_params": params, "model_info": {"id": id, "mode": mode},
-        }))
-        .unwrap();
-        Arc::new(Deployment::from_spec(spec).unwrap())
-    }
-
-    fn chat() -> Arc<Deployment> {
-        declared("chat", json!({"model": "azure/chat"}), "chat")
-    }
-
-    fn azure_batch(id: &str) -> Arc<Deployment> {
-        declared(id, json!({"model": "azure/batch"}), "batch")
-    }
-
-    fn ids(deployments: &[Arc<Deployment>]) -> Vec<&str> {
-        deployments.iter().map(|d| d.id.as_str()).collect()
-    }
-
-    #[rstest]
-    #[case::an_azure_model(json!({"model": "azure/batch"}), vec!["chat"])]
-    #[case::an_azure_ai_model(json!({"model": "azure_ai/batch"}), vec!["chat"])]
-    #[case::azure_named_by_custom_llm_provider(
-        json!({"model": "batch", "custom_llm_provider": "azure"}),
-        vec!["chat"]
-    )]
-    #[case::another_provider_serves_more_than_batches(json!({"model": "openai/batch"}), vec!["chat", "batch"])]
-    fn a_call_outside_the_batch_api_skips_azure_batch_only_deployments(
-        #[case] batch_params: serde_json::Value,
-        #[case] expected: Vec<&str>,
-    ) {
-        let pool = vec![chat(), declared("batch", batch_params, "batch")];
-        let kept = without_batch_only_deployments(
-            skips_batch_only(&RouterRequest::default(), &pool),
-            pool.clone(),
-        );
-        assert_eq!(ids(&kept), expected);
-    }
-
-    #[rstest]
-    #[case::a_batch_create(
-        RouterRequest { batch_create: true, ..RouterRequest::default() },
-        vec![chat(), azure_batch("batch")],
-        vec![chat(), azure_batch("batch")],
-        vec!["chat", "batch"]
-    )]
-    #[case::a_batch_or_file_call(
-        RouterRequest { batch_api: true, ..RouterRequest::default() },
-        vec![chat(), azure_batch("batch")],
-        vec![chat(), azure_batch("batch")],
-        vec!["chat", "batch"]
-    )]
-    #[case::a_group_with_only_batch_deployments(
-        RouterRequest::default(),
-        vec![azure_batch("b1"), azure_batch("b2")],
-        vec![azure_batch("b1"), azure_batch("b2")],
-        vec!["b1", "b2"]
-    )]
-    #[case::a_cooling_chat_deployment_leaves_nothing(
-        RouterRequest::default(),
-        vec![chat(), azure_batch("batch")],
-        vec![azure_batch("batch")],
-        vec![]
-    )]
-    fn batch_only_deployments_stay_for_batch_calls_and_batch_only_groups(
-        #[case] request: RouterRequest,
-        #[case] all: Vec<Arc<Deployment>>,
-        #[case] healthy: Vec<Arc<Deployment>>,
-        #[case] expected: Vec<&str>,
-    ) {
-        let kept = without_batch_only_deployments(skips_batch_only(&request, &all), healthy);
-        assert_eq!(ids(&kept), expected);
     }
 }

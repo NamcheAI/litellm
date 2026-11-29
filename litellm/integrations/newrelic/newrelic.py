@@ -54,7 +54,7 @@ from typing import Final, Protocol
 import litellm
 from litellm._logging import verbose_logger
 from litellm.integrations.custom_logger import CustomLogger
-from litellm.litellm_core_utils.core_helpers import has_attributes, require_attributes
+from litellm.litellm_core_utils.core_helpers import has_attributes
 from litellm.litellm_core_utils.redact_messages import should_redact_message_logging
 from litellm.llms.anthropic.common_utils import tool_calls_with_server_tool_calls
 from litellm.types.integrations.base_health_check import IntegrationHealthCheckStatus
@@ -69,10 +69,6 @@ except ImportError:
 
 class _SupportsTimestamp(Protocol):
     def timestamp(self) -> float: ...
-
-
-class _SupportsGet(Protocol):
-    def get(self, key: str, /) -> object: ...
 
 
 class NewRelicLogger(CustomLogger):
@@ -377,7 +373,7 @@ class NewRelicLogger(CustomLogger):
         self,
         response_obj: ModelResponse,
         standard_logging_object: StandardLoggingPayload | None = None,
-    ) -> Mapping[str, object]:
+    ) -> dict[str, int]:
         """Extract usage statistics, preferring StandardLoggingPayload."""
         if standard_logging_object:
             prompt: Final = standard_logging_object.get("prompt_tokens")
@@ -390,15 +386,14 @@ class NewRelicLogger(CustomLogger):
                     "total_tokens": total or 0,
                 }
 
-        usage: Final[object] = response_obj.get("usage", None)
+        usage: Final = response_obj.get("usage", None)
         if not usage:
             return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
-        usage_fields: Final = require_attributes(usage, _SupportsGet, "get")
         return {
-            "prompt_tokens": usage_fields.get("prompt_tokens") or 0,
-            "completion_tokens": usage_fields.get("completion_tokens") or 0,
-            "total_tokens": usage_fields.get("total_tokens") or 0,
+            "prompt_tokens": usage.get("prompt_tokens") or 0,
+            "completion_tokens": usage.get("completion_tokens") or 0,
+            "total_tokens": usage.get("total_tokens") or 0,
         }
 
     def _get_finish_reason(self, response_obj: ModelResponse) -> str:
@@ -610,7 +605,7 @@ class NewRelicLogger(CustomLogger):
         vendor: str,
         finish_reason: str,
         num_messages: int,
-        usage: Mapping[str, object],
+        usage: dict[str, int],
         duration: float | None = None,
         request_params: Mapping[str, object] | None = None,
     ):
@@ -844,10 +839,10 @@ class NewRelicLogger(CustomLogger):
 
     # CustomLogger interface implementation
 
-    def log_pre_api_call(self, model: object, messages: object, kwargs: object):
+    def log_pre_api_call(self, model, messages, kwargs):
         """Unused per spec."""
 
-    def log_post_api_call(self, kwargs: object, response_obj: object, start_time: object, end_time: object):
+    def log_post_api_call(self, kwargs, response_obj, start_time, end_time):
         """Unused per spec."""
 
     def log_success_event(self, kwargs, response_obj, start_time, end_time):
@@ -876,7 +871,7 @@ class NewRelicLogger(CustomLogger):
             verbose_logger.warning("Error in New Relic async_log_success_event: %s", e)
             self.handle_callback_failure("newrelic")
 
-    def log_failure_event(self, kwargs: object, response_obj: object, start_time: object, end_time: object):
+    def log_failure_event(self, kwargs, response_obj, start_time, end_time):
         """
         Log error metric for failed LLM calls (sync).
 
@@ -889,7 +884,7 @@ class NewRelicLogger(CustomLogger):
             verbose_logger.warning("Error in New Relic log_failure_event: %s", e)
             self.handle_callback_failure("newrelic")
 
-    async def async_log_failure_event(self, kwargs: object, response_obj: object, start_time: object, end_time: object):
+    async def async_log_failure_event(self, kwargs, response_obj, start_time, end_time):
         """
         Log error metric for failed LLM calls (async).
 

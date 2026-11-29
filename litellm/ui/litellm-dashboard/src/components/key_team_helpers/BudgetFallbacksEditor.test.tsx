@@ -40,7 +40,7 @@ describe("BudgetFallbacksEditor", () => {
   it("removes an entry and emits updated dict", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
-    render(
+    const { container } = render(
       <BudgetFallbacksEditor
         value={{ "gpt-4": ["gpt-3.5-turbo"], "claude-3": ["claude-haiku"] }}
         onChange={onChange}
@@ -48,9 +48,10 @@ describe("BudgetFallbacksEditor", () => {
       />,
     );
 
-    expect(screen.getAllByRole("button", { name: /^Remove (gpt-4|claude-3)$/ })).toHaveLength(2);
+    const removeButtons = container.querySelectorAll<HTMLButtonElement>(".relative > button[type='button']");
+    expect(removeButtons.length).toBe(2);
 
-    await user.click(screen.getByRole("button", { name: "Remove gpt-4" }));
+    await user.click(removeButtons[0]);
     expect(onChange).toHaveBeenLastCalledWith({ "claude-3": ["claude-haiku"] });
   });
 

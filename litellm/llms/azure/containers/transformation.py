@@ -1,4 +1,3 @@
-from collections.abc import Mapping
 from typing import Final
 from urllib.parse import parse_qs, urlparse, urlunparse
 
@@ -27,10 +26,10 @@ class AzureContainerConfig(OpenAIContainerConfig):
 
     def validate_environment(
         self,
-        headers: dict[str, str],
+        headers: dict,
         api_key: str | None = None,
         litellm_params: GenericLiteLLMParams | None = None,
-    ) -> dict[str, str]:
+    ) -> dict:
         return BaseAzureLLM.base_validate_azure_environment(
             headers=headers,
             litellm_params=GenericLiteLLMParams(api_key=api_key),
@@ -58,7 +57,7 @@ class AzureContainerConfig(OpenAIContainerConfig):
     def get_complete_url(
         self,
         api_base: str | None,
-        litellm_params: Mapping[str, object],
+        litellm_params: dict,
     ) -> str:
         """
         Build the Azure container endpoint URL.

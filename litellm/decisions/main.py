@@ -10,7 +10,6 @@ from pydantic import TypeAdapter
 from litellm.decisions.call import (
     DecisionsAudioClips,
     DecisionsCall,
-    DecisionsPromptCacheOptions,
     DecisionsVideoClips,
     OpenAIDecisionQuestions,
     OpenAIDecisionRequestFields,
@@ -35,14 +34,11 @@ _SYSTEMONE_FIELDS: Final = frozenset({"state", "images", "assets"})
 
 
 def _request_fields(
-    *,
     model: str,
     decision_input: OpenAIDecisionInput | None,
     questions: OpenAIDecisionQuestions | SystemOneQuestions | None,
     audio: DecisionsAudioClips | None,
     videos: DecisionsVideoClips | None,
-    prompt_cache_key: str | None,
-    prompt_cache_options: DecisionsPromptCacheOptions | None,
     kwargs: Mapping[str, object],
 ) -> RequestFields:
     if "state" not in kwargs:
@@ -52,8 +48,6 @@ def _request_fields(
             questions=_OPENAI_QUESTIONS_ADAPTER.validate_python(questions),
             audio=audio,
             videos=videos,
-            prompt_cache_key=prompt_cache_key,
-            prompt_cache_options=prompt_cache_options,
         )
     warnings.warn(
         "litellm.decisions(state=...) is deprecated, call litellm.systemone for the System One request format",
@@ -78,8 +72,6 @@ def _prepare_decisions_call(
     safety_identifier: str | None,
     audio: DecisionsAudioClips | None,
     videos: DecisionsVideoClips | None,
-    prompt_cache_key: str | None,
-    prompt_cache_options: DecisionsPromptCacheOptions | None,
     api_key: str | None,
     api_base: str | None,
     timeout: float | httpx.Timeout | None,
@@ -94,23 +86,12 @@ def _prepare_decisions_call(
             "questions": questions,
             "audio": audio,
             "videos": videos,
-            "prompt_cache_key": prompt_cache_key,
-            "prompt_cache_options": prompt_cache_options,
             **{key: kwargs[key] for key in _SYSTEMONE_FIELDS if key in kwargs},
         },
     )
     return prepare_call(
         model=model,
-        fields=_request_fields(
-            model=model,
-            decision_input=decision_input,
-            questions=questions,
-            audio=audio,
-            videos=videos,
-            prompt_cache_key=prompt_cache_key,
-            prompt_cache_options=prompt_cache_options,
-            kwargs=kwargs,
-        ),
+        fields=_request_fields(model, decision_input, questions, audio, videos, kwargs),
         safety_identifier=safety_identifier,
         api_key=api_key,
         api_base=api_base,
@@ -134,8 +115,6 @@ async def adecisions(
     extra_headers: Mapping[str, str] | None = None,
     audio: DecisionsAudioClips | None = None,
     videos: DecisionsVideoClips | None = None,
-    prompt_cache_key: str | None = None,
-    prompt_cache_options: DecisionsPromptCacheOptions | None = None,
     **kwargs: object,
 ) -> OpenAIDecisionResponse | DecisionsResponse:
     call: Final = await asyncio.to_thread(
@@ -147,8 +126,6 @@ async def adecisions(
             safety_identifier=safety_identifier,
             audio=audio,
             videos=videos,
-            prompt_cache_key=prompt_cache_key,
-            prompt_cache_options=prompt_cache_options,
             api_key=api_key,
             api_base=api_base,
             timeout=timeout,
@@ -173,8 +150,6 @@ def decisions(
     extra_headers: Mapping[str, str] | None = None,
     audio: DecisionsAudioClips | None = None,
     videos: DecisionsVideoClips | None = None,
-    prompt_cache_key: str | None = None,
-    prompt_cache_options: DecisionsPromptCacheOptions | None = None,
     **kwargs: object,
 ) -> OpenAIDecisionResponse | DecisionsResponse:
     call: Final = _prepare_decisions_call(
@@ -184,8 +159,6 @@ def decisions(
         safety_identifier=safety_identifier,
         audio=audio,
         videos=videos,
-        prompt_cache_key=prompt_cache_key,
-        prompt_cache_options=prompt_cache_options,
         api_key=api_key,
         api_base=api_base,
         timeout=timeout,

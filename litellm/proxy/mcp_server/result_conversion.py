@@ -12,19 +12,10 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Awaitable, Sequence
+from collections.abc import Sequence
 from typing import Final, Protocol, TypeAlias, TypeVar
 
-from mcp import MCPError
-from mcp.types import (
-    URL_ELICITATION_REQUIRED,
-    CacheableResult,
-    CallToolResult,
-    ContentBlock,
-    InputRequiredResult,
-    TextContent,
-    Tool,
-)
+from mcp.types import CacheableResult, CallToolResult, ContentBlock, InputRequiredResult, TextContent, Tool
 from typing_extensions import ReadOnly, TypedDict, assert_never
 
 from litellm.proxy.mcp_server.tool_outcome import (
@@ -45,7 +36,6 @@ __all__ = (
     "complete_call_tool_result",
     "error_text_result",
     "handler_outcome",
-    "is_url_elicitation_required",
     "parse_http_body",
     "to_call_tool_result",
     "to_gateway_tool",
@@ -74,22 +64,6 @@ def error_text_result(exc: Exception) -> CallToolResult:
         content=[TextContent(type="text", text=f"{type(exc).__name__}: {exc}")],
         is_error=True,
     )
-
-
-def is_url_elicitation_required(exc: BaseException) -> bool:
-    return isinstance(exc, MCPError) and exc.error.code == URL_ELICITATION_REQUIRED
-
-
-_ToolResult = TypeVar("_ToolResult")
-
-
-async def url_elicitation_as_error_result(execution: Awaitable[_ToolResult]) -> _ToolResult | CallToolResult:
-    try:
-        return await execution
-    except MCPError as error:
-        if is_url_elicitation_required(error):
-            return error_text_result(error)
-        raise
 
 
 def to_call_tool_result(outcome: ToolOutcome, compat: WireCompat) -> CallToolResult | InputRequiredResult:

@@ -15,7 +15,7 @@ class AuthressAccessKeyDetector(RegexBasedDetector):
         return "Authress Service Client Access Key"
 
     @property
-    def denylist(self) -> list[re.Pattern[str]]:
+    def denylist(self) -> list[re.Pattern]:
         return [
             # For Authress Service Client Access Key
             re.compile(

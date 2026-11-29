@@ -14,7 +14,7 @@ from litellm.constants import (
     BASE64_TRUNCATION_OFFLOAD_THRESHOLD_STRINGS,
     MAX_BASE64_LENGTH_FOR_LOGGING,
 )
-from litellm.litellm_core_utils.core_helpers import as_object_list, get_litellm_metadata_from_kwargs
+from litellm.litellm_core_utils.core_helpers import get_litellm_metadata_from_kwargs
 from litellm.types.utils import (
     ModelResponse,
     ModelResponseStream,
@@ -22,7 +22,6 @@ from litellm.types.utils import (
 )
 
 if TYPE_CHECKING:
-    from openai.types.audio.speech_create_params import SpeechCreateParams
     from opentelemetry.trace import Span as _Span
 
     from litellm import ModelResponse as _ModelResponse
@@ -108,8 +107,8 @@ def _truncate_base64_in_value(
                     copy: dict[str, object] | list[object] = {ck: cv for ck, cv in v.items()}
                     container[k] = copy
                     stack.append((copy, depth + 1))
-                elif (items := as_object_list(v)) is not None:
-                    copy = list(items)
+                elif isinstance(v, list):
+                    copy = list(v)
                     container[k] = copy
                     stack.append((copy, depth + 1))
         else:
@@ -120,8 +119,8 @@ def _truncate_base64_in_value(
                     copy = {ck: cv for ck, cv in v.items()}
                     container[i] = copy
                     stack.append((copy, depth + 1))
-                elif (items := as_object_list(v)) is not None:
-                    copy = list(items)
+                elif isinstance(v, list):
+                    copy = list(v)
                     container[i] = copy
                     stack.append((copy, depth + 1))
 
@@ -313,7 +312,7 @@ _assemble_complete_response_from_streaming_chunks = assemble_complete_response_f
 
 
 def _set_duration_in_model_call_details(
-    logging_obj: LiteLLMLoggingObject | None,
+    logging_obj: Any,  # we're not guaranteed this will be `LiteLLMLoggingObject`
     start_time: datetime,
     end_time: datetime,
 ):
@@ -340,17 +339,6 @@ def _set_duration_in_model_call_details(
             verbose_logger.debug("`logging_obj` not found - unable to track `llm_api_duration_ms")
     except Exception as e:
         verbose_logger.warning("Error setting `llm_api_duration_ms`: %s", e)
-
-
-def speech_create_params(
-    model: str, voice: str, input: str, optional_params: Mapping[str, object]
-) -> "SpeechCreateParams":
-    """The provider-mapped speech body, in the shape the OpenAI and Azure SDKs take."""
-    from openai.types.audio.speech_create_params import SpeechCreateParams
-
-    return cast(  # cast-ok: map_openai_params already mapped these to this SDK call's params
-        SpeechCreateParams, {"model": model, "voice": voice, "input": input, **optional_params}
-    )
 
 
 def speech_request_body(model: str, voice: str, optional_params: Mapping[str, object]) -> Mapping[str, object]:

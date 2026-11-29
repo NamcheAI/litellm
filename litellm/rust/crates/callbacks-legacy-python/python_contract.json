@@ -160,7 +160,6 @@
     "request_body",
     "chunks",
     "error",
-    "head",
-    "detached"
+    "head"
   ]
 }

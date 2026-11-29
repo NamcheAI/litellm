@@ -255,12 +255,12 @@ export const useModelHub = () => {
   });
 };
 
-export const useAllProxyModels = ({ enabled = true }: { enabled?: boolean } = {}) => {
+export const useAllProxyModels = () => {
   const { accessToken, userId, userRole } = useAuthorized();
   return useQuery<AllProxyModelsResponse>({
     queryKey: allProxyModelsKeys.list({}),
     queryFn: async () => await modelAvailableCall(accessToken!, userId!, userRole!, true, null, true, false, "expand"),
-    enabled: enabled && Boolean(accessToken && userId && userRole),
+    enabled: Boolean(accessToken && userId && userRole),
   });
 };
 

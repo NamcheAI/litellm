@@ -147,6 +147,8 @@ API_BASE_IS_THE_FULL_URL: Final[Mapping[str, str]] = MappingProxyType(
             "soniox.realtime.transformation.SonioxRealtimeConfig",
             "tinyfish.search.transformation.TinyfishSearchConfig",
             "vertex_ai.text_to_speech.transformation.VertexAITextToSpeechConfig",
+            "vertex_ai.vertex_ai_partner_models.anthropic.messages.transformation."
+            "VertexAIPartnerModelsAnthropicMessagesConfig",
         )
     }
 )

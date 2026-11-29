@@ -24,16 +24,15 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from litellm.redis.stores.auth_cache import AuthObject
-from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
+
 from litellm.caching.dual_cache import DualCache
 from litellm.caching.in_memory_cache import InMemoryCache
 from litellm.proxy._types import (
-    LiteLLM_TeamMembership,
     LiteLLM_TeamTableCachedObj,
     LiteLLM_UserTable,
     LitellmUserRoles,
     UserAPIKeyAuth,
+    LiteLLM_TeamMembership,
     hash_token,
 )
 from litellm.proxy.auth.auth_checks import (
@@ -42,17 +41,11 @@ from litellm.proxy.auth.auth_checks import (
     get_team_object,
     get_user_object,
 )
-from tests.unit.proxy.rust_auth_stores import RustAuthStores, install_rust_auth_stores
-
-
-@pytest.fixture
-def rust_auth_stores(monkeypatch: pytest.MonkeyPatch) -> RustAuthStores:
-    return install_rust_auth_stores(monkeypatch)
 
 
 class CacheCallTracker:
     """
-    Tracks cache read/write operations by wrapping UserApiKeyCache methods.
+    Tracks cache read/write operations by wrapping DualCache methods.
     This is used to count network-level operations on the hot path.
     """
 
@@ -75,7 +68,6 @@ class CacheCallTracker:
         }
 
 
-
 def _wrap_cache_with_tracker(cache: DualCache, tracker: CacheCallTracker) -> DualCache:
     """Wrap a DualCache to track all reads and writes."""
     original_async_get = cache.async_get_cache
@@ -83,11 +75,13 @@ def _wrap_cache_with_tracker(cache: DualCache, tracker: CacheCallTracker) -> Dua
 
     async def tracked_async_get(key, *args, **kwargs):
         result = await original_async_get(key, *args, **kwargs)
-        tracker.cache_reads.append({"key": key.key, "hit": result is not None, "method": "async_get_cache"})
+        tracker.cache_reads.append(
+            {"key": key, "hit": result is not None, "method": "async_get_cache"}
+        )
         return result
 
     async def tracked_async_set(key, value, *args, **kwargs):
-        tracker.cache_writes.append({"key": key.key, "method": "async_set_cache"})
+        tracker.cache_writes.append({"key": key, "method": "async_set_cache"})
         return await original_async_set(key, value, *args, **kwargs)
 
     cache.async_get_cache = tracked_async_get
@@ -155,7 +149,7 @@ def _create_user_object(user_id: str) -> LiteLLM_UserTable:
 
 
 @pytest.mark.asyncio
-async def test_get_key_object_warm_cache(rust_auth_stores: RustAuthStores):
+async def test_get_key_object_warm_cache():
     """
     Test get_key_object with a warm cache - should hit cache, no DB query.
     """
@@ -167,18 +161,20 @@ async def test_get_key_object_warm_cache(rust_auth_stores: RustAuthStores):
     valid_token = _create_valid_token(api_key, team_id, user_id)
 
     # Create cache with pre-populated data
-    cache = UserApiKeyCache()
-    await cache.async_set_cache(key=AuthObject.virtual_key(hashed_token), value=valid_token)
+    cache = DualCache(in_memory_cache=InMemoryCache())
+    await cache.async_set_cache(key=hashed_token, value=valid_token)
 
     # Track cache operations
     tracker = CacheCallTracker()
     tracked_cache = _wrap_cache_with_tracker(cache, tracker)
 
-    rust_auth_stores.key.rows[hashed_token] = {"token": hashed_token, "team_id": team_id, "user_id": user_id}
+    # Mock prisma client (should NOT be called for warm cache)
+    mock_prisma = MagicMock()
+    mock_prisma.get_data = AsyncMock()
 
     result = await get_key_object(
         hashed_token=hashed_token,
-        prisma_client=MagicMock(),
+        prisma_client=mock_prisma,
         user_api_key_cache=tracked_cache,
         parent_otel_span=None,
         proxy_logging_obj=None,
@@ -190,14 +186,15 @@ async def test_get_key_object_warm_cache(rust_auth_stores: RustAuthStores):
     assert summary["total_cache_reads"] == 1
     assert hashed_token in summary["cache_read_keys"]
 
-    assert rust_auth_stores.key.lookups == []
+    # Prisma should NOT have been called
+    mock_prisma.get_data.assert_not_called()
 
     # Result should be the cached token
     assert result.token == hashed_token
 
 
 @pytest.mark.asyncio
-async def test_get_key_object_cold_cache(rust_auth_stores: RustAuthStores):
+async def test_get_key_object_cold_cache():
     """
     Test get_key_object with a cold cache - should miss cache, query DB.
     """
@@ -206,17 +203,21 @@ async def test_get_key_object_cold_cache(rust_auth_stores: RustAuthStores):
     user_id = "user-456"
     hashed_token = hash_token(api_key)
 
+    valid_token = _create_valid_token(api_key, team_id, user_id)
+
     # Create empty cache
-    cache = UserApiKeyCache()
+    cache = DualCache(in_memory_cache=InMemoryCache())
 
     tracker = CacheCallTracker()
     tracked_cache = _wrap_cache_with_tracker(cache, tracker)
 
-    rust_auth_stores.key.rows[hashed_token] = {"token": hashed_token, "team_id": team_id, "user_id": user_id}
+    # Mock prisma client to return token on DB query
+    mock_prisma = MagicMock()
+    mock_prisma.get_data = AsyncMock(return_value=valid_token)
 
-    result = await get_key_object(
+    await get_key_object(
         hashed_token=hashed_token,
-        prisma_client=MagicMock(),
+        prisma_client=mock_prisma,
         user_api_key_cache=tracked_cache,
         parent_otel_span=None,
         proxy_logging_obj=None,
@@ -227,8 +228,8 @@ async def test_get_key_object_cold_cache(rust_auth_stores: RustAuthStores):
     # Should have 1 cache read (miss) and at least 1 cache write (populate cache)
     assert summary["total_cache_reads"] >= 1
 
-    assert rust_auth_stores.key.lookups == [(hashed_token, False)]
-    assert (result.token, result.team_id, result.user_id) == (hashed_token, team_id, user_id)
+    # Prisma SHOULD have been called
+    mock_prisma.get_data.assert_called_once()
 
 
 # ============================================================================
@@ -244,9 +245,9 @@ async def test_get_team_object_warm_cache():
     team_id = "team-warm-123"
     team_obj = _create_team_object(team_id)
 
-    cache = UserApiKeyCache()
-    cache_key = AuthObject.team(team_id).key
-    await cache.async_set_cache(key=AuthObject.team(team_id), value=team_obj)
+    cache = DualCache(in_memory_cache=InMemoryCache())
+    cache_key = f"team_id:{team_id}"
+    await cache.async_set_cache(key=cache_key, value=team_obj)
 
     tracker = CacheCallTracker()
     tracked_cache = _wrap_cache_with_tracker(cache, tracker)
@@ -279,20 +280,23 @@ async def test_get_team_object_warm_cache():
 
 
 @pytest.mark.asyncio
-async def test_get_user_object_warm_cache(rust_auth_stores: RustAuthStores):
+async def test_get_user_object_warm_cache():
     """
     Test get_user_object with a warm cache - should hit cache, no DB query.
     """
     user_id = "user-warm-456"
     user_obj = _create_user_object(user_id)
 
-    cache = UserApiKeyCache()
-    await cache.async_set_cache(key=AuthObject.user(user_id), value=user_obj)
+    cache = DualCache(in_memory_cache=InMemoryCache())
+    await cache.async_set_cache(key=user_id, value=user_obj)
 
     tracker = CacheCallTracker()
     tracked_cache = _wrap_cache_with_tracker(cache, tracker)
 
     mock_prisma = MagicMock()
+    mock_prisma.db = MagicMock()
+    mock_prisma.db.litellm_usertable = MagicMock()
+    mock_prisma.db.litellm_usertable.find_unique = AsyncMock()
 
     await get_user_object(
         user_id=user_id,
@@ -309,7 +313,7 @@ async def test_get_user_object_warm_cache(rust_auth_stores: RustAuthStores):
     assert user_id in summary["cache_read_keys"]
 
     # DB should NOT have been called
-    assert rust_auth_stores.user.sign_ins == []
+    mock_prisma.db.litellm_usertable.find_unique.assert_not_called()
 
 
 # ============================================================================
@@ -333,12 +337,10 @@ async def test_get_team_membership_warm_cache():
         "litellm_budget_table": None,
     }
 
-    cache = UserApiKeyCache()
+    cache = DualCache(in_memory_cache=InMemoryCache())
     # Cache key format used by get_team_membership
-    cache_key = AuthObject.team_membership_reservation(user_id=user_id, team_id=team_id).key
-    await cache.async_set_cache(
-        key=AuthObject.team_membership_reservation(user_id=user_id, team_id=team_id), value=membership_dict
-    )
+    cache_key = f"team_membership:{user_id}:{team_id}"
+    await cache.async_set_cache(key=cache_key, value=membership_dict)
 
     tracker = CacheCallTracker()
     tracked_cache = _wrap_cache_with_tracker(cache, tracker)
@@ -387,8 +389,8 @@ async def test_team_membership_cache_key_duplication():
     team_id = "team-dup-123"
 
     # The two different cache keys used for the same data
-    key_format_1 = AuthObject.team_membership(team_id=team_id, user_id=user_id).key  # user_api_key_auth format
-    key_format_2 = AuthObject.team_membership_reservation(user_id=user_id, team_id=team_id).key  # auth_checks format
+    key_format_1 = f"{team_id}_{user_id}"  # user_api_key_auth format
+    key_format_2 = f"team_membership:{user_id}:{team_id}"  # auth_checks format
 
     _ = {
         "user_id": user_id,
@@ -441,16 +443,15 @@ async def test_full_hot_path_network_count():
     )
 
     # Pre-populate cache with all data
-    cache = UserApiKeyCache()
-    await cache.async_set_cache(key=AuthObject.virtual_key(hashed_token), value=valid_token)
-    await cache.async_set_cache(key=AuthObject.team(team_id), value=team_obj)
-    await cache.async_set_cache(key=AuthObject.user(user_id), value=user_obj)
+    cache = DualCache(in_memory_cache=InMemoryCache())
+    await cache.async_set_cache(key=hashed_token, value=valid_token)
+    await cache.async_set_cache(key=f"team_id:{team_id}", value=team_obj)
+    await cache.async_set_cache(key=user_id, value=user_obj)
     await cache.async_set_cache(
-        key=AuthObject.team_membership_reservation(user_id=user_id, team_id=team_id),
-        value=membership_data.model_dump(),
+        key=f"team_membership:{user_id}:{team_id}", value=membership_data.model_dump()
     )
     await cache.async_set_cache(
-        key=AuthObject.team_membership(team_id=team_id, user_id=user_id), value=membership_data.model_dump()
+        key=f"{team_id}_{user_id}", value=membership_data.model_dump()
     )
 
     # Create tracker AFTER populating cache
@@ -520,7 +521,7 @@ async def test_full_hot_path_network_count():
 
 
 @pytest.mark.asyncio
-async def test_get_user_object_missing_user_negative_cache(rust_auth_stores: RustAuthStores):
+async def test_get_user_object_missing_user_negative_cache():
     """
     A user_id with no DB row (e.g. the master key's default admin user_id)
     must not trigger a DB query on every request. The first lookup hits the
@@ -528,9 +529,12 @@ async def test_get_user_object_missing_user_negative_cache(rust_auth_stores: Rus
     """
     user_id = "user-missing-negative-cache"
 
-    cache = UserApiKeyCache()
+    cache = DualCache(in_memory_cache=InMemoryCache())
 
     mock_prisma = MagicMock()
+    mock_prisma.db = MagicMock()
+    mock_prisma.db.litellm_usertable = MagicMock()
+    mock_prisma.db.litellm_usertable.find_unique = AsyncMock(return_value=None)
 
     for _ in range(3):
         with pytest.raises(ValueError, match="User doesn't exist in db\\."):
@@ -543,11 +547,11 @@ async def test_get_user_object_missing_user_negative_cache(rust_auth_stores: Rus
                 user_id_upsert=False,
             )
 
-    assert len(rust_auth_stores.user.sign_ins) == 1
+    assert mock_prisma.db.litellm_usertable.find_unique.call_count == 1
 
 
 @pytest.mark.asyncio
-async def test_get_user_object_missing_user_rechecks_after_expiry(rust_auth_stores: RustAuthStores):
+async def test_get_user_object_missing_user_rechecks_after_expiry():
     """
     The negative cache must expire: a user created after a miss becomes
     visible once the db_cache_expiry window has passed.
@@ -556,9 +560,12 @@ async def test_get_user_object_missing_user_rechecks_after_expiry(rust_auth_stor
 
     user_id = "user-missing-expiry-recheck"
 
-    cache = UserApiKeyCache()
+    cache = DualCache(in_memory_cache=InMemoryCache())
 
     mock_prisma = MagicMock()
+    mock_prisma.db = MagicMock()
+    mock_prisma.db.litellm_usertable = MagicMock()
+    mock_prisma.db.litellm_usertable.find_unique = AsyncMock(return_value=None)
 
     with pytest.raises(ValueError, match="User doesn't exist in db\\."):
         await get_user_object(
@@ -569,7 +576,7 @@ async def test_get_user_object_missing_user_rechecks_after_expiry(rust_auth_stor
             proxy_logging_obj=None,
             user_id_upsert=False,
         )
-    assert len(rust_auth_stores.user.sign_ins) == 1
+    assert mock_prisma.db.litellm_usertable.find_unique.call_count == 1
 
     last_db_access_time[f"user_id:{user_id}"] = (
         None,
@@ -585,7 +592,7 @@ async def test_get_user_object_missing_user_rechecks_after_expiry(rust_auth_stor
             proxy_logging_obj=None,
             user_id_upsert=False,
         )
-    assert len(rust_auth_stores.user.sign_ins) == 2
+    assert mock_prisma.db.litellm_usertable.find_unique.call_count == 2
 
 
 def test_should_check_db_negative_entry_throttles_then_expires():

@@ -5,7 +5,7 @@
 //! The driver polls the call future with a no-op waker while the call's exchange is bound to the
 //! current thread, so a host future finds its exchange without the router passing it through.
 //!
-//! The routing cache is a host operation too: [`PythonRouterCache`] parks every [`RouterCache`] op as a
+//! The routing cache is a host operation too: [`StepCache`] parks every [`RouterCache`] op as a
 //! `cache` step, and Python answers it from the router's stores, so Python and Rust read and write
 //! the same cooldowns, fail counters and usage. A step names the state it touches, never a Redis
 //! key: the keys are the stores'.
@@ -20,11 +20,12 @@ use std::{
     time::Duration,
 };
 
+use async_trait::async_trait;
 use litellm_router_core::{
-    Attempt, AttemptError, AttemptFailure, Blocked, BuildAsk, BuildPath, Built, CallbackFiltered,
-    Deployment, Error, HealthState, Outcomes, PreRoute, PreRouted, Provided, Randomness,
-    RegistryHost, RouterCache, RouterEvent, RouterHost, RouterResponse, RoutingContext, SecretRef,
-    SelectStage, Served, ThreadRandomness, UsageCounts, UsageWindow, build::BuiltDeployment,
+    Attempt, AttemptError, Blocked, BuildAsk, BuildPath, Built, CallbackFiltered, Deployment,
+    Error, HealthState, Host, Outcomes, Output, Payload, PreRoute, PreRouted, Provided, Randomness,
+    RouterCache, RouterEvent, RouterRequest, RouterResponse, RoutingContext, SecretRef,
+    SelectStage, ThreadRandomness, UsageCounts, UsageWindow, build::BuiltDeployment,
     health::CooldownValue, host::ModelInfoLookup, model_info::MergedModelInfo,
     precall::PreCallFacts, shape::AttemptShape,
 };
@@ -463,7 +464,7 @@ impl HostCallResponse {
 #[derive(Debug)]
 pub(crate) enum Finish {
     /// `start`: the call's response.
-    Call(RouterResponse<()>),
+    Call(RouterResponse),
     /// `select`: the deployment picked and the model group it serves.
     Selected {
         deployment_id: String,
@@ -623,7 +624,7 @@ fn serialize_amount<S: serde::Serializer>(amount: &f64, serializer: S) -> Result
 }
 
 /// The host's cache: every op is a `cache` step Python answers from the router's stores.
-pub(crate) struct PythonRouterCache;
+pub(crate) struct StepCache;
 
 async fn cache_step(call: CacheCall) -> CacheOutcome {
     let HostCallResponse::Cache(outcome) = call_host(HostCall::Cache(call)).await else {
@@ -660,7 +661,8 @@ async fn values(call: CacheCall) -> Result<Vec<Option<Value>>, litellm_cache::Er
     Ok(values)
 }
 
-impl RouterCache for PythonRouterCache {
+#[async_trait]
+impl RouterCache for StepCache {
     async fn cooldowns(
         &self,
         ids: &[String],
@@ -829,15 +831,11 @@ impl Randomness for PythonRandomness {
 }
 
 /// The [`Host`] every `RouterCoreHandle` router runs on.
-pub(crate) struct PythonRouterHost;
+pub(crate) struct StepHost;
 
-impl RouterHost for PythonRouterHost {
-    /// Python keeps the response and the exception of every attempt it ran.
-    type Response = ();
-    type Failure = ();
-    type Cache = PythonRouterCache;
-
-    async fn attempt(&self, attempt: &Attempt) -> Result<Served<()>, AttemptFailure<()>> {
+#[async_trait]
+impl Host for StepHost {
+    async fn invoke(&self, attempt: &Attempt) -> Result<Output, AttemptError> {
         let call = HostCall::Attempt {
             deployment_id: attempt.deployment.id.clone(),
             deployment: deployment_record(&attempt.deployment),
@@ -869,14 +867,13 @@ impl RouterHost for PythonRouterHost {
             } => (Ok(total_tokens), blocked, deferred, tracks_usage),
             _ => unreachable!("{CHECKED}"),
         };
-        result
-            .map(|total_tokens| Served {
-                blocked,
-                deferred,
-                tracks_usage,
-                ..Served::new((), total_tokens)
-            })
-            .map_err(|facts| AttemptFailure::Failed { facts, raised: () })
+        result.map(|total_tokens| Output {
+            value: Payload(Arc::new(())),
+            total_tokens,
+            blocked,
+            deferred,
+            tracks_usage,
+        })
     }
 
     async fn select(
@@ -1017,14 +1014,18 @@ impl RouterHost for PythonRouterHost {
         let HostCallResponse::Filtered(result) = call_host(call).await else {
             unreachable!("{CHECKED}");
         };
-        let (ids, preferred) = result.map_err(Error::from)?;
+        let (ids, preferred) = result.map_err(Error::Attempt)?;
         Ok(CallbackFiltered {
             kept: answered_by_id(&candidates, &ids),
             preferred,
         })
     }
 
-    async fn allow_fallback(&self, target: &str) -> Result<bool, AttemptError> {
+    async fn allow_fallback(
+        &self,
+        _request: &RouterRequest,
+        target: &str,
+    ) -> Result<bool, AttemptError> {
         let call = HostCall::AllowFallback {
             target: target.to_owned(),
         };
@@ -1092,12 +1093,10 @@ impl RouterHost for PythonRouterHost {
         });
     }
 
-    fn cache(&self) -> &PythonRouterCache {
-        &PythonRouterCache
+    fn cache(&self) -> Arc<dyn RouterCache> {
+        Arc::new(StepCache)
     }
-}
 
-impl RegistryHost for PythonRouterHost {
     async fn secrets(&self, index: usize, refs: &[SecretRef]) -> Result<Vec<Value>, Error> {
         let HostCallResponse::Secrets(values) = call_host(HostCall::Secrets {
             index,
@@ -1243,7 +1242,7 @@ mod tests {
     use futures_util::FutureExt;
     use litellm_router_core::{
         FailureKind, InMemoryRouterCache, Op, Router, RouterConfig, RouterDynamicConfig,
-        RouterRequest, SeededRandomness,
+        SeededRandomness,
     };
     use rstest::{fixture, rstest};
     use serde_json::{Value, json};
@@ -1253,7 +1252,7 @@ mod tests {
     fn router(config: Value, dynamic: Value) -> Router {
         let config: RouterConfig = serde_json::from_value(config).unwrap();
         let dynamic: RouterDynamicConfig = serde_json::from_value(dynamic).unwrap();
-        Router::builder(config, dynamic)
+        Router::builder(config, dynamic, Arc::new(StepHost))
             .randomness(Arc::new(SeededRandomness::new(7)))
             .build()
             .unwrap()
@@ -1271,10 +1270,9 @@ mod tests {
         };
         Driver::new(async move {
             router
-                .call(&PythonRouterHost, Op::from("acompletion"), request)
+                .call(Op::from("acompletion"), request)
                 .await
                 .map(Finish::Call)
-                .map_err(|ended| ended.error)
         })
     }
 
@@ -1731,7 +1729,7 @@ mod tests {
         };
         let mut store = Store::default();
         let mut driver = Driver::new(async move {
-            pair.select(&PythonRouterHost, &Op::from("acompletion"), &request)
+            pair.select(&Op::from("acompletion"), &request)
                 .await
                 .map(|deployment| Finish::Selected {
                     deployment_id: deployment.id.clone(),

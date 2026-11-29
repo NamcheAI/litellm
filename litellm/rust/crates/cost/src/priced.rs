@@ -18,16 +18,8 @@ pub struct Priced {
     pub lines: Vec<Line>,
     /// Meters with usage and no price and no fallback
     pub missing: Vec<Meter>,
-    /// The prompt-side lines summed in main's order, then uplifted
-    pub prompt: Usd,
-    /// The completion-side lines summed in main's order, then uplifted
-    pub completion: Usd,
-}
-
-impl Priced {
-    pub fn total(&self) -> Usd {
-        self.prompt + self.completion
-    }
+    /// Sum of `lines`
+    pub total: Usd,
 }
 
 #[derive(Clone, Debug, PartialEq)]

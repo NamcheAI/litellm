@@ -15,8 +15,8 @@ _EMPTY_SCHEMA: Final[Mapping[str, object]] = MappingProxyType({})
 
 
 def _schema_properties(schema: Mapping[str, object]) -> Mapping[str, object]:
-    properties: Final = _schema_at(schema, "properties")
-    return _EMPTY_SCHEMA if properties is None else properties
+    properties: Final = schema.get("properties")
+    return properties if isinstance(properties, dict) else _EMPTY_SCHEMA
 
 
 def _schema_branches(schema: Mapping[str, object], combinator: str) -> tuple[object, ...]:
@@ -48,10 +48,11 @@ def _resolve_local_schema_ref(root: Mapping[str, object], ref: str) -> Mapping[s
     if matched is None:
         return None
     prefix, container = matched
-    definitions: Final = _schema_at(root, container)
-    if definitions is None:
+    definitions: Final = root.get(container)
+    if not isinstance(definitions, dict):
         return None
-    return _schema_at(definitions, ref[len(prefix) :])
+    target: Final = definitions.get(ref[len(prefix) :])
+    return target if isinstance(target, dict) else None
 
 
 def _mergeable_branch(

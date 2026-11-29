@@ -16,13 +16,7 @@ import httpx
 from typing_extensions import ReadOnly, TypedDict
 
 from litellm._logging import verbose_logger
-from litellm.litellm_core_utils.core_helpers import (
-    as_str_mapping,
-    drops_unsupported_params,
-    has_attributes,
-    process_response_headers,
-    without,
-)
+from litellm.litellm_core_utils.core_helpers import drops_unsupported_params, has_attributes, process_response_headers
 from litellm.litellm_core_utils.url_utils import encode_url_path_segment, join_api_base
 from litellm.llms.base_llm.interactions.transformation import BaseInteractionsAPIConfig
 from litellm.llms.gemini.common_utils import GeminiError, GeminiModelInfo
@@ -150,10 +144,10 @@ class GoogleAIStudioInteractionsConfig(BaseInteractionsAPIConfig):
 
     def validate_environment(
         self,
-        headers: dict[str, str],
+        headers: dict,
         model: str,
         litellm_params: GenericLiteLLMParams | None,
-    ) -> dict[str, str]:
+    ) -> dict:
         """Google AI Studio uses x-goog-api-key header for authentication."""
         headers = headers or {}
         headers["Content-Type"] = "application/json"
@@ -192,8 +186,8 @@ class GoogleAIStudioInteractionsConfig(BaseInteractionsAPIConfig):
         input: InteractionInput | None,
         optional_params: InteractionsAPIOptionalRequestParams,
         litellm_params: GenericLiteLLMParams,
-        headers: Mapping[str, str],
-    ) -> dict[str, object]:
+        headers: dict,
+    ) -> dict:
         """
         Build request body per OpenAPI spec.
 
@@ -259,13 +253,14 @@ class GoogleAIStudioInteractionsConfig(BaseInteractionsAPIConfig):
             request_body["response_format"] = response_format
 
         # image_config moves out of generation_config into response_format.
-        generation_config: object = optional_params.get("generation_config")
+        generation_config: Mapping[str, object] | None = optional_params.get("generation_config")
         if generation_config is not None:
             image_config = None
-            generation_config_mapping: Final = as_str_mapping(generation_config)
-            if isinstance(generation_config_mapping, dict):
-                image_config = generation_config_mapping.get("image_config")
-                generation_config = without(generation_config_mapping, "image_config") or None
+            if isinstance(generation_config, dict):
+                generation_config = dict(generation_config)  # avoid mutating the caller's dict
+                image_config = generation_config.pop("image_config", None)
+                if not generation_config:
+                    generation_config = None
 
             if generation_config is not None:
                 request_body["generation_config"] = generation_config
@@ -315,7 +310,7 @@ class GoogleAIStudioInteractionsConfig(BaseInteractionsAPIConfig):
     def transform_streaming_response(
         self,
         model: str | None,
-        parsed_chunk: Mapping[str, object],
+        parsed_chunk: dict,
         logging_obj: LiteLLMLoggingObj,
     ) -> InteractionsAPIStreamingResponse:
         """Parse streaming chunk."""
@@ -329,8 +324,8 @@ class GoogleAIStudioInteractionsConfig(BaseInteractionsAPIConfig):
         interaction_id: str,
         api_base: str,
         litellm_params: GenericLiteLLMParams,
-        headers: Mapping[str, str],
-    ) -> tuple[str, dict[str, object]]:
+        headers: dict,
+    ) -> tuple[str, dict]:
         """GET /{api_version}/interactions/{interaction_id}"""
         resolved_api_base: Final = GeminiModelInfo.get_api_base(api_base)
         if not GeminiModelInfo.get_api_key(litellm_params.api_key):
@@ -369,8 +364,8 @@ class GoogleAIStudioInteractionsConfig(BaseInteractionsAPIConfig):
         interaction_id: str,
         api_base: str,
         litellm_params: GenericLiteLLMParams,
-        headers: Mapping[str, str],
-    ) -> tuple[str, dict[str, object]]:
+        headers: dict,
+    ) -> tuple[str, dict]:
         """DELETE /{api_version}/interactions/{interaction_id}"""
         resolved_api_base: Final = GeminiModelInfo.get_api_base(api_base)
         if not GeminiModelInfo.get_api_key(litellm_params.api_key):
@@ -400,8 +395,8 @@ class GoogleAIStudioInteractionsConfig(BaseInteractionsAPIConfig):
         interaction_id: str,
         api_base: str,
         litellm_params: GenericLiteLLMParams,
-        headers: Mapping[str, str],
-    ) -> tuple[str, dict[str, object]]:
+        headers: dict,
+    ) -> tuple[str, dict]:
         """POST /{api_version}/interactions/{interaction_id}/cancel"""
         resolved_api_base: Final = GeminiModelInfo.get_api_base(api_base)
         if not GeminiModelInfo.get_api_key(litellm_params.api_key):

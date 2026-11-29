@@ -103,12 +103,14 @@ class FakeAnthropicMessagesStreamIterator:
                     "delta": {"type": "thinking_delta", "thinking": thinking_text},
                 }
                 chunks.append(f"event: content_block_delta\ndata: {json.dumps(content_block_delta)}\n\n".encode())
-            signature_delta: Final = {
-                "type": "content_block_delta",
-                "index": index,
-                "delta": {"type": "signature_delta", "signature": block_dict.get("signature") or ""},
-            }
-            chunks.append(f"event: content_block_delta\ndata: {json.dumps(signature_delta)}\n\n".encode())
+            signature: Final = block_dict.get("signature", "")
+            if signature:
+                signature_delta: Final = {
+                    "type": "content_block_delta",
+                    "index": index,
+                    "delta": {"type": "signature_delta", "signature": signature},
+                }
+                chunks.append(f"event: content_block_delta\ndata: {json.dumps(signature_delta)}\n\n".encode())
 
         elif block_type in ("tool_use", "server_tool_use"):
             empty_input: Final[Mapping[str, object]] = {}
@@ -142,7 +144,7 @@ class FakeAnthropicMessagesStreamIterator:
 
     def _create_streaming_chunks(self) -> list[bytes]:
         """Convert the non-streaming response to streaming chunks"""
-        chunks: Final[list[bytes]] = []
+        chunks: Final = []
 
         response_dict: Final[Mapping[str, object]] = self.response
 
@@ -155,7 +157,7 @@ class FakeAnthropicMessagesStreamIterator:
                 "type": "message",
                 "role": self.response.get("role", "assistant"),
                 "model": self.response.get("model"),
-                "content": list[object](),
+                "content": [],
                 "stop_reason": None,
                 "stop_sequence": None,
                 "usage": {
@@ -195,7 +197,7 @@ class FakeAnthropicMessagesStreamIterator:
         chunks.append(f"event: message_delta\ndata: {json.dumps(message_delta)}\n\n".encode())
 
         # 6. message_stop event
-        message_stop: Final = {"type": "message_stop", "usage": usage if usage else dict[str, object]()}
+        message_stop: Final = {"type": "message_stop", "usage": usage if usage else {}}
         chunks.append(f"event: message_stop\ndata: {json.dumps(message_stop)}\n\n".encode())
 
         return chunks

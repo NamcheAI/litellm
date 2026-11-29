@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
 import httpx
@@ -25,7 +25,7 @@ class BaseAnthropicMessagesConfig(ABC):
         self,
         headers: dict,
         model: str,
-        messages: Sequence[object],
+        messages: list[Any],
         optional_params: dict,
         litellm_params: dict,
         api_key: str | None = None,
@@ -46,7 +46,7 @@ class BaseAnthropicMessagesConfig(ABC):
         self,
         headers: dict,  # mutable-ok: mirrors the sync validate_anthropic_messages_environment contract
         model: str,
-        messages: Sequence[object],
+        messages: list[Any],  # mutable-ok: mirrors the sync validate_anthropic_messages_environment contract
         optional_params: dict,  # mutable-ok: mirrors the sync validate_anthropic_messages_environment contract
         litellm_params: dict,  # mutable-ok: mirrors the sync validate_anthropic_messages_environment contract
         api_key: str | None = None,
@@ -85,7 +85,7 @@ class BaseAnthropicMessagesConfig(ABC):
         return api_base or ""
 
     @abstractmethod
-    def get_supported_anthropic_messages_params(self, model: str) -> list[str]:
+    def get_supported_anthropic_messages_params(self, model: str) -> list:
         pass
 
     @abstractmethod
@@ -148,9 +148,6 @@ class BaseAnthropicMessagesConfig(ABC):
     def supports_message_threads(self) -> bool:
         return False
 
-    def supports_diagnostics(self) -> bool:
-        return True
-
     def serves_api_base(self, model: str, api_base: str | None) -> bool:
         return True
 
@@ -179,7 +176,7 @@ class BaseAnthropicMessagesConfig(ABC):
         httpx_response: httpx.Response,
         request_body: dict,
         litellm_logging_obj: LiteLLMLoggingObj,
-    ) -> AsyncIterator[bytes]:
+    ) -> AsyncIterator:
         raise NotImplementedError("Subclasses must implement this method")
 
     def get_error_class(

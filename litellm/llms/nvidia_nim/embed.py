@@ -64,7 +64,7 @@ class NvidiaNimEmbeddingConfig:
 
     def map_openai_params(
         self,
-        non_default_params: Mapping[str, object],
+        non_default_params: dict,
         optional_params: dict,
         kwargs: Mapping[str, object] | None = None,
     ):

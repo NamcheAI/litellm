@@ -1,4 +1,3 @@
-import { availableRoleDisplayLabel } from "@/utils/roles";
 import { useQueryClient } from "@tanstack/react-query";
 import { useOrganizations } from "@/app/(dashboard)/hooks/organizations/useOrganizations";
 import { MultiSelect } from "@/components/shared/MultiSelect";
@@ -263,7 +262,7 @@ export const CreateUserButton: React.FC<CreateuserProps> = ({
 
   const roleOptions = Object.entries(possibleUIRoles ?? {}).map(([role, { ui_label, description }]) => ({
     value: role,
-    label: availableRoleDisplayLabel(role, ui_label),
+    label: ui_label,
     description,
   }));
 

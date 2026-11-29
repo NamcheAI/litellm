@@ -47,10 +47,10 @@ impl CyberArkSecretManager {
         }
         let verify = environment
             .get(CYBERARK_SSL_VERIFY)
-            .map(|value| str_to_bool(&value) != Some(false))
+            .map(|value| !value.trim().eq_ignore_ascii_case("false"))
             .unwrap_or(true);
         if !verify {
-            tracing::warn!(
+            litellm_tracing::warn!(
                 "CyberArk SSL verification is disabled. This is insecure and should only be used for testing with self-signed certificates."
             );
         }

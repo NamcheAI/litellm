@@ -1,14 +1,19 @@
 import { useMemo } from "react";
 import { skipToken, useQuery } from "@tanstack/react-query";
-import { parseAsString, useQueryStates } from "nuqs";
+import { parseAsInteger, parseAsString, parseAsStringLiteral, useQueryStates } from "nuqs";
 import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
-import { overviewTotals } from "@/app/(dashboard)/usage/_components/components/overview/overviewData";
+import {
+  modelColorMap,
+  overviewTotals,
+  type Granularity,
+  type UsageMetric,
+} from "@/app/(dashboard)/usage/_components/components/overview/overviewData";
 import type { DateRangePickerValue } from "@/components/shared/date_picker_types";
 import { EMPTY_DAILY_ACTIVITY_METADATA } from "@/components/UsagePage/dailyActivityApi";
 import type { DailyData } from "@/components/UsagePage/types";
 import { customerHierarchyUsageCall, type CustomerUsageScope } from "./customerUsageApi";
-import { customerUsageAnalysisParsers } from "./CustomerUsageAnalysis";
-import { customerAppParsers } from "./CustomerHierarchyNavigation";
+import { rankCustomerModels, rankCustomerUsage } from "./customerUsageData";
+import { CUSTOMER_USAGE_DIMENSIONS, type CustomerUsageDimension } from "./CustomerUsageRankings";
 import {
   calendarDate,
   customerPresetRange,
@@ -18,11 +23,14 @@ import {
 } from "./customerUsageRange";
 
 const usageParsers = {
-  ...customerAppParsers,
   org: parseAsString,
   team: parseAsString,
   member: parseAsString,
-  ...customerUsageAnalysisParsers,
+  metric: parseAsStringLiteral(["spend", "tokens", "requests"] as const).withDefault("spend"),
+  breakdown: parseAsStringLiteral(CUSTOMER_USAGE_DIMENSIONS).withDefault("models"),
+  bucket: parseAsStringLiteral(["day", "week"] as const).withDefault("day"),
+  search: parseAsString.withDefault(""),
+  usagePage: parseAsInteger.withDefault(1),
   ...customerUsageDateParsers,
 };
 const EMPTY_RESULTS: readonly DailyData[] = [];
@@ -47,8 +55,7 @@ export default function useCustomerHierarchyUsage() {
   const startDate = calendarDate(dateValue.from);
   const endDate = calendarDate(dateValue.to);
   const scope = params.org ? { org: params.org, team: params.team, member: params.member } : null;
-  const baseRequest = usageRequest(scope, accessToken, startDate, endDate);
-  const request = baseRequest ? { ...baseRequest, appId: params.app_id } : null;
+  const request = usageRequest(scope, accessToken, startDate, endDate);
   const month = customerPresetRange("month");
   const monthStartDate = calendarDate(month.from);
   const monthEndDate = calendarDate(month.to);
@@ -62,7 +69,6 @@ export default function useCustomerHierarchyUsage() {
       params.org,
       params.team,
       params.member,
-      params.app_id,
       startDate,
       endDate,
       monthStartDate,
@@ -78,6 +84,14 @@ export default function useCustomerHierarchyUsage() {
   const data = usage.data;
   const results = data?.results ?? EMPTY_RESULTS;
   const totals = useMemo(() => overviewTotals(data?.metadata ?? EMPTY_DAILY_ACTIVITY_METADATA, null), [data]);
+  const modelColors = useMemo(() => modelColorMap(results), [results]);
+  const rows = useMemo(
+    () =>
+      params.breakdown === "models"
+        ? rankCustomerModels(results, params.metric, totals)
+        : rankCustomerUsage(data?.[params.breakdown] ?? [], params.metric, totals),
+    [data, results, params.breakdown, params.metric, totals],
+  );
   const drillDown = (dimension: "teams" | "members", id: string) => {
     const patch = {
       ...(dimension === "teams" ? { team: id, member: null } : { member: id }),
@@ -91,10 +105,14 @@ export default function useCustomerHierarchyUsage() {
     const patch = customerDatePatch(value, selectedPreset);
     if (patch) void setParams({ ...patch, usagePage: null }, { history: "push" });
   };
+  const setDimension = (breakdown: CustomerUsageDimension) =>
+    void setParams({ breakdown, search: null, usagePage: null });
   const selectOrganization = () => void setParams(ORGANIZATION_PATCH, { history: "push" });
-  const selectTeam = () => void setParams({ ...TEAM_PATCH, team: data?.team?.id ?? params.team }, { history: "push" });
-  const setApp = (app_id: string | null) =>
-    void setParams({ app_id, search: null, usagePage: null }, { history: "push" });
+  const selectTeam = () => void setParams(TEAM_PATCH, { history: "push" });
+  const setMetric = (metric: UsageMetric) => void setParams({ metric, usagePage: null });
+  const setBucket = (bucket: Granularity) => void setParams({ bucket });
+  const setSearch = (search: string) => void setParams({ search, usagePage: null });
+  const setPage = (usagePage: number) => void setParams({ usagePage });
 
   return {
     params,
@@ -105,11 +123,16 @@ export default function useCustomerHierarchyUsage() {
     data,
     results,
     totals,
+    modelColors,
+    rows,
     drillDown,
     setDateRange,
+    setDimension,
     selectOrganization,
     selectTeam,
-    setApp,
-    appOrganizationSpend: params.app_id ? null : data?.monthlyOrganizationSpend ?? null,
+    setMetric,
+    setBucket,
+    setSearch,
+    setPage,
   };
 }

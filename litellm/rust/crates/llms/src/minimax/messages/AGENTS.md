@@ -5,5 +5,5 @@
 
 # references
 
-- Python counterpart `litellm/llms/minimax/messages/transformation.py` (`MinimaxMessagesConfig`)
+- Python counterpart `litellm/llms/minimax/messages/transformation.py`
 - Upstream contract in `llms-types/src/providers/minimax/AGENTS.md`

@@ -313,17 +313,7 @@ async def test_a_call_through_the_provider_spelling_is_served(make_core: MakeCor
 
 # --- #49685: wildcard cache flags -----------------------------------------------------------------
 
-CACHE_FLAGS: Final = {
-    "supports_prompt_cache_breakpoint": True,
-    "supports_openai_prompt_cache_breakpoint": True,
-    "supports_bedrock_converse_cache_point": True,
-    "supports_prompt_caching": True,
-}
-AZURE_AI_KEPT_FLAGS: Final = {
-    "supports_prompt_cache_breakpoint": True,
-    "supports_openai_prompt_cache_breakpoint": True,
-    "supports_bedrock_converse_cache_point": True,
-}
+CACHE_FLAGS: Final = {"supports_prompt_cache_breakpoint": True, "supports_prompt_caching": True}
 
 
 @pytest.mark.asyncio
@@ -331,7 +321,7 @@ AZURE_AI_KEPT_FLAGS: Final = {
     ("pattern", "request_model", "kept"),
     [
         ("openai/*", "openai/gpt-4o", {}),
-        ("azure_ai/*", "azure_ai/gpt-4o", AZURE_AI_KEPT_FLAGS),
+        ("azure_ai/*", "azure_ai/gpt-4o", {"supports_prompt_cache_breakpoint": True}),
     ],
     ids=["any-wildcard", "azure-ai-keeps-the-breakpoint-flag"],
 )

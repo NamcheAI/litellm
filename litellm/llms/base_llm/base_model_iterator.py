@@ -1,3 +1,4 @@
+import json
 from abc import abstractmethod
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Final, cast
@@ -6,8 +7,6 @@ from typing_extensions import TypedDict
 
 import litellm
 from litellm.constants import STREAM_SSE_DONE_STRING
-from litellm.litellm_core_utils.core_helpers import loads_json_object
-from litellm.litellm_core_utils.hidden_params import set_extra_attribute, stored_attribute
 
 if TYPE_CHECKING:
     import httpx
@@ -77,7 +76,6 @@ def convert_model_response_to_streaming(
                     index=choice.index,
                     delta=_streaming_delta(cast(Choices, choice).message),
                     finish_reason=choice.finish_reason,
-                    logprobs=stored_attribute(choice, "logprobs"),
                 )
             )
         processed_chunk: Final = ModelResponseStream(
@@ -85,12 +83,8 @@ def convert_model_response_to_streaming(
             object="chat.completion.chunk",
             created=model_response.created,
             model=model_response.model,
-            system_fingerprint=model_response.system_fingerprint,
             choices=streaming_choices,
         )
-        service_tier: Final = stored_attribute(model_response, "service_tier")
-        if service_tier is not None:
-            set_extra_attribute(processed_chunk, "service_tier", service_tier)
         # Carry usage onto the streaming chunk so fake-streamed responses
         # (e.g. Vertex AI Gemma :predict) still report token counts.
         usage: Final = getattr(model_response, "usage", None)
@@ -139,9 +133,16 @@ class BaseModelResponseIterator:
 
     @staticmethod
     def _string_to_dict_parser(str_line: str) -> dict | None:
+        stripped_json_chunk: dict | None = None
         stripped_chunk: Final = litellm.CustomStreamWrapper.strip_sse_data_from_chunk(str_line)
-        decoded: Final = None if stripped_chunk is None else loads_json_object(stripped_chunk)
-        return decoded if isinstance(decoded, dict) else None
+        try:
+            if stripped_chunk is not None:
+                stripped_json_chunk = json.loads(stripped_chunk)
+            else:
+                stripped_json_chunk = None
+        except json.JSONDecodeError:
+            stripped_json_chunk = None
+        return stripped_json_chunk
 
     @classmethod
     def string_to_dict_parser(

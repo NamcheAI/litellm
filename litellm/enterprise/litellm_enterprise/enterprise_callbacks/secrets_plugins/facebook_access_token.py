@@ -15,7 +15,7 @@ class FacebookAccessTokenDetector(RegexBasedDetector):
         return "Facebook Access Token"
 
     @property
-    def denylist(self) -> list[re.Pattern[str]]:
+    def denylist(self) -> list[re.Pattern]:
         return [
             # Facebook Access Token
             re.compile(

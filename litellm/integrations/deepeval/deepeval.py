@@ -1,6 +1,4 @@
 import os
-from collections.abc import Mapping
-from datetime import datetime
 from typing import Final
 
 from litellm._logging import verbose_logger
@@ -34,38 +32,23 @@ class DeepEvalLogger(CustomLogger):
         self.api = Api(api_key=api_key)
         super().__init__(*args, **kwargs)
 
-    def log_success_event(
-        self, kwargs: Mapping[str, object], response_obj: object, start_time: datetime, end_time: datetime
-    ) -> None:
+    def log_success_event(self, kwargs, response_obj, start_time, end_time):
         """Logs a success event to DeepEval's platform."""
         self._sync_event_handler(kwargs, response_obj, start_time, end_time, is_success=True)
 
-    def log_failure_event(
-        self, kwargs: Mapping[str, object], response_obj: object, start_time: datetime, end_time: datetime
-    ) -> None:
+    def log_failure_event(self, kwargs, response_obj, start_time, end_time):
         """Logs a failure event to DeepEval's platform."""
         self._sync_event_handler(kwargs, response_obj, start_time, end_time, is_success=False)
 
-    async def async_log_failure_event(
-        self, kwargs: Mapping[str, object], response_obj: object, start_time: datetime, end_time: datetime
-    ) -> None:
+    async def async_log_failure_event(self, kwargs, response_obj, start_time, end_time):
         """Logs a failure event to DeepEval's platform."""
         await self._async_event_handler(kwargs, response_obj, start_time, end_time, is_success=False)
 
-    async def async_log_success_event(
-        self, kwargs: Mapping[str, object], response_obj: object, start_time: datetime, end_time: datetime
-    ) -> None:
+    async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
         """Logs a success event to DeepEval's platform."""
         await self._async_event_handler(kwargs, response_obj, start_time, end_time, is_success=True)
 
-    def _prepare_trace_api(
-        self,
-        kwargs: Mapping[str, object],
-        response_obj: object,
-        start_time: datetime,
-        end_time: datetime,
-        is_success: bool,
-    ):
+    def _prepare_trace_api(self, kwargs, response_obj, start_time, end_time, is_success):
         _start_time: Final = to_zod_compatible_iso(start_time)
         _end_time: Final = to_zod_compatible_iso(end_time)
         _standard_logging_object: Final = kwargs.get("standard_logging_object", {})
@@ -93,14 +76,7 @@ class DeepEvalLogger(CustomLogger):
             body = trace_api.dict(by_alias=True, exclude_none=True)
         return body
 
-    def _sync_event_handler(
-        self,
-        kwargs: Mapping[str, object],
-        response_obj: object,
-        start_time: datetime,
-        end_time: datetime,
-        is_success: bool,
-    ) -> None:
+    def _sync_event_handler(self, kwargs, response_obj, start_time, end_time, is_success):
         body: Final = self._prepare_trace_api(kwargs, response_obj, start_time, end_time, is_success)
         try:
             response: Final = self.api.send_request(
@@ -112,14 +88,7 @@ class DeepEvalLogger(CustomLogger):
             raise e
         verbose_logger.debug("DeepEvalLogger: sync_log_failure_event: Api response %s", response)
 
-    async def _async_event_handler(
-        self,
-        kwargs: Mapping[str, object],
-        response_obj: object,
-        start_time: datetime,
-        end_time: datetime,
-        is_success: bool,
-    ) -> None:
+    async def _async_event_handler(self, kwargs, response_obj, start_time, end_time, is_success):
         body: Final = self._prepare_trace_api(kwargs, response_obj, start_time, end_time, is_success)
         response: Final = await self.api.a_send_request(
             method=HttpMethods.POST,
@@ -129,7 +98,7 @@ class DeepEvalLogger(CustomLogger):
 
         verbose_logger.debug("DeepEvalLogger: async_event_handler: Api response %s", response)
 
-    def _create_base_api_span(self, kwargs, standard_logging_object, start_time: str, end_time: str, is_success: bool):
+    def _create_base_api_span(self, kwargs, standard_logging_object, start_time, end_time, is_success):
         # extract usage
         usage: Final = standard_logging_object.get("response", {}).get("usage", {})
         if is_success:
@@ -160,11 +129,11 @@ class DeepEvalLogger(CustomLogger):
 
     def _create_trace_api(
         self,
-        base_api_span: BaseApiSpan,
+        base_api_span,
         standard_logging_object,
-        start_time: str,
-        end_time: str,
-        litellm_environment: str,
+        start_time,
+        end_time,
+        litellm_environment,
     ):
         return TraceApi(
             uuid=standard_logging_object.get("trace_id", uuid.uuid4()),

@@ -1,4 +1,3 @@
-from collections.abc import Sequence
 from typing import Final
 
 import litellm
@@ -48,9 +47,9 @@ class OpenAILikeAnthropicMessagesConfig(AnthropicMessagesConfig):
         self,
         headers: dict[str, str],
         model: str,
-        messages: Sequence[object],
-        optional_params: dict[str, object],
-        litellm_params: dict[str, object],
+        messages: list[object],
+        optional_params: dict,
+        litellm_params: dict,
         api_key: str | None = None,
         api_base: str | None = None,
     ) -> tuple[dict[str, str], str | None]:
@@ -83,10 +82,10 @@ class OpenAILikeAnthropicMessagesConfig(AnthropicMessagesConfig):
     def transform_anthropic_messages_request(
         self,
         model: str,
-        messages: list[dict[str, object]],  # mutable-ok: matches dict-typed base signature
-        anthropic_messages_optional_request_params: dict[str, object],  # mutable-ok: matches dict-typed base signature
+        messages: list[dict],  # mutable-ok: matches dict-typed base signature
+        anthropic_messages_optional_request_params: dict,  # mutable-ok: matches dict-typed base signature
         litellm_params: GenericLiteLLMParams,
-        headers: dict[str, str],  # mutable-ok: matches dict-typed base signature
+        headers: dict,  # mutable-ok: matches dict-typed base signature
     ) -> dict:  # mutable-ok: matches dict-typed base signature
         """
         Anthropic ignores prompt-caching hints it cannot honor, but strict
@@ -111,8 +110,8 @@ class OpenAILikeAnthropicMessagesConfig(AnthropicMessagesConfig):
         api_base: str | None,
         api_key: str | None,
         model: str,
-        optional_params: dict[str, object],
-        litellm_params: dict[str, object],
+        optional_params: dict,
+        litellm_params: dict,
         stream: bool | None = None,
     ) -> str:
         if not api_base:
@@ -148,19 +147,19 @@ class JSONProviderAnthropicMessagesConfig(OpenAILikeAnthropicMessagesConfig):
         return False
 
     def _resolve_api_key(self, api_key: str | None) -> str | None:
-        return api_key or self._provider.api_key_from(get_secret_str) or litellm.api_key
+        return api_key or get_secret_str(self._provider.api_key_env) or litellm.api_key
 
-    def _resolve_api_base(self, api_base: str | None, model: str) -> str:
+    def _resolve_api_base(self, api_base: str | None) -> str:
         env_api_base: Final = get_secret_str(self._provider.api_base_env) if self._provider.api_base_env else None
-        return api_base or env_api_base or self._provider.default_base_url(model)
+        return api_base or env_api_base or self._provider.base_url
 
     def validate_anthropic_messages_environment(
         self,
         headers: dict[str, str],
         model: str,
-        messages: Sequence[object],
-        optional_params: dict[str, object],
-        litellm_params: dict[str, object],
+        messages: list[object],
+        optional_params: dict,
+        litellm_params: dict,
         api_key: str | None = None,
         api_base: str | None = None,
     ) -> tuple[dict[str, str], str | None]:
@@ -179,12 +178,12 @@ class JSONProviderAnthropicMessagesConfig(OpenAILikeAnthropicMessagesConfig):
         api_base: str | None,
         api_key: str | None,
         model: str,
-        optional_params: dict[str, object],
-        litellm_params: dict[str, object],
+        optional_params: dict,
+        litellm_params: dict,
         stream: bool | None = None,
     ) -> str:
         return super().get_complete_url(
-            api_base=self._resolve_api_base(api_base, model),
+            api_base=self._resolve_api_base(api_base),
             api_key=api_key,
             model=model,
             optional_params=optional_params,

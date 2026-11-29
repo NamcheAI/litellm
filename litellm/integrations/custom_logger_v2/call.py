@@ -1,9 +1,9 @@
 from dataclasses import dataclass
-from typing import Generic, TypeVar
+from typing import Final, Generic, TypeVar
 
 from litellm.integrations.custom_logger_v2.enums import Hook
 
-StateT = TypeVar("StateT")
+StateT: Final = TypeVar("StateT")
 
 
 @dataclass(frozen=True, slots=True)

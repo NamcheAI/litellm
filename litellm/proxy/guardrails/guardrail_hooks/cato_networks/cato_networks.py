@@ -14,7 +14,7 @@ from ssl import SSLContext
 from typing import TYPE_CHECKING, Final, Literal, Protocol, TypeAlias
 
 from fastapi import HTTPException
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel
 from typing_extensions import NotRequired, TypedDict
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
@@ -23,21 +23,14 @@ from litellm import DualCache
 from litellm._logging import verbose_proxy_logger
 from litellm._version import version as litellm_version
 from litellm.integrations.custom_guardrail import CustomGuardrail
-from litellm.litellm_core_utils.core_helpers import (
-    SupportsGet,
-    attribute_items,
-    iter_items,
-    require_attributes,
-    require_get,
-    subscript,
-)
+from litellm.litellm_core_utils.core_helpers import attribute_items, iter_items, require_attributes, subscript
 from litellm.litellm_core_utils.prompt_templates.mid_conversation_system import message_field
 from litellm.llms.anthropic.common_utils import (
     anthropic_server_tool_calls,
     write_anthropic_server_tool_call_arguments,
 )
 from litellm.llms.base_llm.guardrail_translation.utils import (
-    hosted_web_tool_arguments,
+    claude_hosted_web_tool_arguments,
     with_web_search_call_arguments,
 )
 from litellm.llms.custom_httpx.http_handler import (
@@ -116,7 +109,10 @@ class _CatoOutputRedaction(TypedDict):
     redacted_output: str
 
 
-_DECODED_JSON: Final = TypeAdapter(object)
+class _CatoStreamMessage(TypedDict, total=False):
+    verified_chunk: Mapping[str, object]
+    done: bool
+    blocking_message: str
 
 
 class CatoNetworksGuardrail(CustomGuardrail):
@@ -177,7 +173,7 @@ class CatoNetworksGuardrail(CustomGuardrail):
         return user_api_key_dict.user_email
 
     @staticmethod
-    async def _cancel_background_task(task: asyncio.Task[object]) -> None:
+    async def _cancel_background_task(task: asyncio.Task) -> None:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await task
@@ -219,7 +215,7 @@ class CatoNetworksGuardrail(CustomGuardrail):
         )
 
     @classmethod
-    def _inspection_messages(cls, data: dict) -> list[object]:
+    def _inspection_messages(cls, data: dict) -> list:
         """Flatten multimodal list ``content`` into plain text so Cato inspects
         every text fragment. Chat ``messages`` stay 1:1 with the request so
         redacted results map back by index, and every other field the proxy
@@ -227,7 +223,7 @@ class CatoNetworksGuardrail(CustomGuardrail):
         completion ``prompt`` and tool/function/``response_format`` schema strings)
         is appended as synthetic messages so blocked text cannot bypass inspection
         by hiding in one of them."""
-        flattened: Final[list[object]] = []
+        flattened: Final = []
         for message in data.get("messages") or []:
             if isinstance(message, dict) and isinstance(message.get("content"), list):
                 parts = build_inspection_messages({"messages": [message]})
@@ -261,7 +257,7 @@ class CatoNetworksGuardrail(CustomGuardrail):
         scalar_keys: Final = ("description", "title", "const", "default")
         list_keys: Final = ("enum", "examples")
 
-        stack: Final[list[object]] = []
+        stack: Final[list] = []
         for tool in iter_items(data.get("tools") or ()):
             if isinstance(tool, dict) and isinstance(tool.get("function"), dict):
                 stack.append(tool["function"])
@@ -297,7 +293,7 @@ class CatoNetworksGuardrail(CustomGuardrail):
         ``prompt`` and tool/function/``response_format`` schema strings. Returned
         as ``(field, messages)`` in a fixed order so the anonymize path can slice
         redactions back to the field they came from."""
-        sources: Final[list[tuple[str, Sequence[Mapping[str, str]]]]] = []
+        sources: Final[list] = []
         input_messages: Final = build_inspection_messages({"input": data.get("input")})
         if input_messages:
             sources.append(("input", input_messages))
@@ -407,9 +403,7 @@ class CatoNetworksGuardrail(CustomGuardrail):
         return data
 
     @classmethod
-    def _apply_extra_redaction(
-        cls, data: dict[str, object], field: str, redacted: Sequence[Mapping[str, object]]
-    ) -> bool:
+    def _apply_extra_redaction(cls, data: dict, field: str, redacted: Sequence[Mapping[str, object]]) -> bool:
         if field == "input":
             input_only: Final = {"input": data["input"]}
             if not redacted:
@@ -430,9 +424,7 @@ class CatoNetworksGuardrail(CustomGuardrail):
         return True
 
     @classmethod
-    def _apply_schema_string_redaction(
-        cls, data: Mapping[str, object], redacted: Sequence[Mapping[str, object]]
-    ) -> None:
+    def _apply_schema_string_redaction(cls, data: dict, redacted: Sequence[Mapping[str, object]]) -> None:
         redactions: Final = iter(redacted)
         for container, key in cls._iter_schema_string_refs(data):
             replacement = next(redactions, None)
@@ -440,7 +432,7 @@ class CatoNetworksGuardrail(CustomGuardrail):
                 container[key] = replacement["content"]
 
     @staticmethod
-    def _apply_prompt_redaction(data: dict[str, object], redacted: Sequence[Mapping[str, object]]) -> None:
+    def _apply_prompt_redaction(data: dict, redacted: Sequence[Mapping[str, object]]) -> None:
         contents: Final = [m.get("content") for m in redacted if isinstance(m, dict)]
         prompt: Final = data.get("prompt")
         if isinstance(prompt, str):
@@ -594,7 +586,7 @@ class CatoNetworksGuardrail(CustomGuardrail):
         string, each paired with the ``(container, key)`` a Cato redaction is
         written back to. Output items and their content may be pydantic objects
         or plain dicts, so both access patterns are handled."""
-        fragments: Final[list[tuple[object, str, str]]] = []
+        fragments: Final[list] = []
         for item in response.output or []:
             item_type = cls._responses_output_field(item, "type")
             if item_type == "function_call":
@@ -620,7 +612,7 @@ class CatoNetworksGuardrail(CustomGuardrail):
     @staticmethod
     def _responses_hosted_web_calls(response: ResponsesAPIResponse) -> Iterator[tuple[object, str]]:
         for item in attribute_items(response, "output"):
-            hosted_arguments = hosted_web_tool_arguments(item)
+            hosted_arguments = claude_hosted_web_tool_arguments(item)
             if hosted_arguments:
                 yield item, hosted_arguments
 
@@ -697,7 +689,7 @@ class CatoNetworksGuardrail(CustomGuardrail):
             try:
                 while True:
                     raw_message = await self._await_cato_message(websocket, sender)
-                    result: SupportsGet = require_get(_DECODED_JSON.validate_python(json.loads(raw_message)))
+                    result: _CatoStreamMessage = json.loads(raw_message)
                     if verified_chunk := result.get("verified_chunk"):
                         yield ModelResponseStream.model_validate(verified_chunk)
                         continue

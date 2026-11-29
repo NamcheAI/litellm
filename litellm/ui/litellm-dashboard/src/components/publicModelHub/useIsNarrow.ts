@@ -1,9 +1,9 @@
 import { useSyncExternalStore } from "react";
 
-import { narrow as CATALOG_NARROW_QUERY } from "./catalogBreakpoints.json";
+const NARROW = "(width < 64rem)";
 
 const subscribe = (onChange: () => void) => {
-  const query = window.matchMedia(CATALOG_NARROW_QUERY);
+  const query = window.matchMedia(NARROW);
   query.addEventListener("change", onChange);
   return () => query.removeEventListener("change", onChange);
 };
@@ -11,6 +11,6 @@ const subscribe = (onChange: () => void) => {
 export const useIsNarrow = (): boolean =>
   useSyncExternalStore(
     subscribe,
-    () => window.matchMedia(CATALOG_NARROW_QUERY).matches,
+    () => window.matchMedia(NARROW).matches,
     () => false,
   );

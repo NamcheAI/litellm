@@ -21,7 +21,6 @@ interface DeleteResourceModalProps {
   onCancel: () => void;
   onOk: () => void;
   confirmLoading: boolean;
-  confirmDisabled?: boolean;
   requiredConfirmation?: string;
   errorMessage?: string | null;
 }
@@ -36,13 +35,11 @@ export default function DeleteResourceModal({
   onCancel,
   onOk,
   confirmLoading,
-  confirmDisabled = false,
   requiredConfirmation,
   errorMessage,
 }: DeleteResourceModalProps) {
   const { t } = useTranslation();
   const [requiredConfirmationInput, setRequiredConfirmationInput] = useState("");
-  const confirmationMissing = Boolean(requiredConfirmation && requiredConfirmationInput !== requiredConfirmation);
 
   useEffect(() => {
     if (isOpen) {
@@ -118,7 +115,7 @@ export default function DeleteResourceModal({
           <Button
             variant="destructive"
             onClick={onOk}
-            disabled={confirmationMissing || confirmLoading || confirmDisabled}
+            disabled={(!!requiredConfirmation && requiredConfirmationInput !== requiredConfirmation) || confirmLoading}
           >
             {confirmLoading
               ? t("commonComponents.deleteResourceModal.deleting")

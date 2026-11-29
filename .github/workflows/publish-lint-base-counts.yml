@@ -58,7 +58,7 @@ jobs:
           version: "0.10.9"
 
       - name: Cache the Rust build
-        if: matrix.checker == 'openapi-docs'
+        if: matrix.checker == 'basedpyright'
         uses: ./.github/actions/cache-cargo-build
 
       - name: Cache Prisma binaries

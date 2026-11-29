@@ -8,11 +8,10 @@ budget-window value types and the team-model alias table). Re-exported from
 
 import json
 from datetime import datetime
-from typing import Final, Literal, Optional, TypeAlias
+from typing import Final, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from litellm.models.budget import BudgetLimit
 from litellm.models.object_permission import LiteLLM_ObjectPermissionTable
 from litellm.types.llms.base import LiteLLMPydanticObjectBase
 
@@ -43,7 +42,12 @@ class Member(MemberBase):
     )
 
 
-BudgetLimitEntry: TypeAlias = BudgetLimit
+class BudgetLimitEntry(LiteLLMPydanticObjectBase):
+    """A single budget window with its own limit and independent reset schedule."""
+
+    budget_duration: str
+    max_budget: float
+    reset_at: datetime | None = None
 
 
 class LiteLLM_ModelTable(LiteLLMPydanticObjectBase):

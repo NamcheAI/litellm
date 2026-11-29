@@ -1,6 +1,6 @@
 # Routes
 
-Whether a route may be called. Its failures follow the same convention as `error/`
+Whether a route may be called
 
 ## `error.rs`
 

@@ -1,14 +1,13 @@
 import os
 import time
 import types
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from typing import Any, Final, cast
 
 import httpx
 
 import litellm
 from litellm.litellm_core_utils.core_helpers import map_finish_reason
-from litellm.litellm_core_utils.litellm_logging import Logging
 from litellm.llms.bedrock.common_utils import ModelResponseIterator
 from litellm.llms.custom_httpx.http_handler import _DEFAULT_TTL_FOR_HTTPX_CLIENTS
 from litellm.llms.vertex_ai.credentials_source import (
@@ -22,7 +21,7 @@ from litellm.utils import CustomStreamWrapper, ModelResponse, Usage
 
 
 class VertexAIError(Exception):
-    def __init__(self, status_code: int, message: str):
+    def __init__(self, status_code, message):
         self.status_code = status_code
         self.message = message
         self.request = httpx.Request(method="POST", url=" https://cloud.google.com/vertex-ai/")
@@ -62,16 +61,16 @@ class TextStreamer:
             raise StopAsyncIteration  # once we run out of data to stream, we raise this error
 
 
-def _get_client_cache_key(model: str, vertex_project: str | None, vertex_location: object) -> str:
+def _get_client_cache_key(model: str, vertex_project: str | None, vertex_location: str | None):
     _cache_key: Final = f"{model}-{vertex_project}-{vertex_location}"
     return _cache_key
 
 
-def _get_client_from_cache(client_cache_key: str) -> object:
+def _get_client_from_cache(client_cache_key: str):
     return litellm.in_memory_llm_clients_cache.get_cache(client_cache_key)
 
 
-def _set_client_in_cache(client_cache_key: str, vertex_llm_model: object) -> None:
+def _set_client_in_cache(client_cache_key: str, vertex_llm_model: object):
     litellm.in_memory_llm_clients_cache.set_cache(
         key=client_cache_key,
         value=vertex_llm_model,
@@ -83,15 +82,15 @@ def completion(
     model: str,
     messages: list,
     model_response: ModelResponse,
-    print_verbose: Callable[[str], object],
+    print_verbose: Callable,
     encoding,
-    logging_obj: Logging,
+    logging_obj,
     optional_params: dict,
     vertex_project=None,
-    vertex_location: object = None,
-    vertex_credentials: object = None,
-    litellm_params: object = None,
-    logger_fn: object = None,
+    vertex_location=None,
+    vertex_credentials=None,
+    litellm_params=None,
+    logger_fn=None,
     acompletion: bool = False,
 ):
     """
@@ -438,19 +437,19 @@ async def async_completion(
     mode: str,
     prompt: str,
     model: str,
-    messages: Sequence[object],
+    messages: list,
     model_response: ModelResponse,
     request_str: str,
-    print_verbose: Callable[[str], object],
+    print_verbose: Callable,
     logging_obj,
     encoding,
-    client_options: object = None,
-    instances: object = None,
-    vertex_project: object = None,
-    vertex_location: object = None,
-    vertex_credentials: object = None,
-    safety_settings: object = None,
-    **optional_params: object,
+    client_options=None,
+    instances=None,
+    vertex_project=None,
+    vertex_location=None,
+    vertex_credentials=None,
+    safety_settings=None,
+    **optional_params,
 ):
     """
     Add support for acompletion calls for gemini-pro
@@ -581,23 +580,23 @@ async def async_streaming(
     prompt: str,
     model: str,
     model_response: ModelResponse,
-    messages: Sequence[object],
-    print_verbose: Callable[[str], object],
+    messages: list,
+    print_verbose: Callable,
     logging_obj,
     request_str: str,
-    encoding: object = None,
-    client_options: object = None,
+    encoding=None,
+    client_options=None,
     instances=None,
-    vertex_project: object = None,
-    vertex_location: object = None,
-    vertex_credentials: object = None,
-    safety_settings: object = None,
-    **optional_params: object,
+    vertex_project=None,
+    vertex_location=None,
+    vertex_credentials=None,
+    safety_settings=None,
+    **optional_params,
 ):
     """
     Add support for async streaming calls for gemini-pro
     """
-    response = None
+    response: Any = None
     if mode == "chat":
         chat: Final = llm_model.start_chat()
         optional_params.pop("stream", None)  # vertex ai raises an error when passing stream in optional params

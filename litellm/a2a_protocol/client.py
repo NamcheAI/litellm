@@ -10,15 +10,13 @@ from typing import TYPE_CHECKING, Final
 from litellm.types.agents import LiteLLMSendMessageResponse
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
-    from a2a.client import Client as A2AClientType
-    from a2a.compat.v0_3.types import (
+    from a2a.client import A2AClient as A2AClientType
+    from a2a.types import (
+        AgentCard,
         SendMessageRequest,
         SendStreamingMessageRequest,
         SendStreamingMessageResponse,
     )
-    from a2a.types import AgentCard
 
 
 class A2AClient:
@@ -99,7 +97,7 @@ class A2AClient:
 
     async def send_message_streaming(
         self, request: "SendStreamingMessageRequest"
-    ) -> AsyncIterator["SendStreamingMessageResponse | Mapping[str, object]"]:
+    ) -> AsyncIterator["SendStreamingMessageResponse"]:
         """Send a streaming message to the A2A agent."""
         from litellm.a2a_protocol.main import asend_message_streaming
 

@@ -12,14 +12,14 @@ class TopazException(BaseLLMException):
 class TopazModelInfo(BaseLLMModelInfo):
     def validate_environment(
         self,
-        headers: object,
+        headers: dict,
         model: str,
         messages: list[AllMessageValues],
-        optional_params: object,
-        litellm_params: object,
+        optional_params: dict,
+        litellm_params: dict,
         api_key: str | None = None,
         api_base: str | None = None,
-    ) -> dict[str, str]:
+    ) -> dict:
         if api_key is None:
             raise ValueError("API key is required for Topaz image variations. Set via `TOPAZ_API_KEY` or `api_key=..`")
         return {

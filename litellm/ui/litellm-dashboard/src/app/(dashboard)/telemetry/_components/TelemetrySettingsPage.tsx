@@ -7,7 +7,7 @@ import { Switch } from "@/components/ui/switch";
 import { FieldLabel } from "@/components/ui/field";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Activity } from "lucide-react";
-import { PageTabs, PageTabsContent, PageTabsList, PageTabsTrigger } from "@/components/shared/Page";
+import { Page, PageTabs, PageTabsContent, PageTabsList, PageTabsTrigger } from "@/components/shared/Page";
 import { PageHeader, PageHeaderControls, PageHeaderDescription, PageHeaderTitle } from "@/components/shared/PageHeader";
 import { useUrlTab } from "@/hooks/useUrlTab";
 import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
@@ -212,16 +212,16 @@ export default function TelemetrySettingsPage() {
   const { premiumUser } = useAuthorized();
   const [enableDialogOpen, setEnableDialogOpen] = useState(false);
   const requestEnable = () => setEnableDialogOpen(true);
-  if (isLoading) return <>{t("telemetry.page.loading")}</>;
+  if (isLoading) return <Page>{t("telemetry.page.loading")}</Page>;
   if (settings === undefined)
     return (
-      <div className="contents text-destructive">
+      <Page className="text-destructive">
         {t("telemetry.page.loadFailed")}
         {error?.message}
-      </div>
+      </Page>
     );
   return (
-    <div className="contents text-sm">
+    <Page className="text-sm">
       <PageTabs value={tab} onValueChange={(value) => setTab(value as (typeof TABS)[number])}>
         <PageHeader>
           <PageHeaderTitle>
@@ -259,6 +259,6 @@ export default function TelemetrySettingsPage() {
         onOpenChange={setEnableDialogOpen}
         premiumUser={premiumUser === true}
       />
-    </div>
+    </Page>
   );
 }

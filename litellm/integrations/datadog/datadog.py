@@ -18,9 +18,9 @@ import datetime
 import os
 import time
 import traceback
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Sequence
 from datetime import datetime as datetimeObj
-from typing import TYPE_CHECKING, Final, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 from httpx import Response
@@ -103,21 +103,6 @@ def _resolve_dd_batch_size() -> int:
 def _span_attribute(span: object, name: str) -> object:
     """Read an optional attribute off whatever span object the active tracer hands back."""
     return getattr(span, name, None)
-
-
-class _V0LoggedResponse(Protocol):
-    def __getitem__(self, key: Literal["usage"], /) -> Iterable[tuple[str, object]]: ...
-
-    def get(self, key: Literal["id"], default: str, /) -> object: ...
-
-    def __iter__(self) -> Iterator[tuple[str, object]]: ...
-
-
-def _v0_response_fields(response_obj: _V0LoggedResponse) -> Mapping[str, object] | _V0LoggedResponse:
-    try:
-        return dict(response_obj)
-    except Exception:
-        return response_obj
 
 
 class DataDogLogger(
@@ -207,13 +192,13 @@ class DataDogLogger(
             verbose_logger.exception("Datadog: Got exception on init Datadog client %s", e)
             raise e
 
-    def _get_datadog_params(self) -> dict[str, object]:
+    def _get_datadog_params(self) -> dict:
         """
         Get the datadog_params from litellm.datadog_params
 
         These are params specific to initializing the DataDogLogger e.g. turn_off_message_logging
         """
-        dict_datadog_params: dict[str, object] = {}
+        dict_datadog_params: dict = {}
         if litellm.datadog_params is not None:
             if isinstance(litellm.datadog_params, DatadogInitParams):
                 dict_datadog_params = litellm.datadog_params.model_dump()
@@ -273,13 +258,7 @@ class DataDogLogger(
         self.DD_API_KEY = resolved_api_key
         self.intake_url = f"https://http-intake.logs.{resolved_site}/api/v2/logs"
 
-    async def async_log_success_event(
-        self,
-        kwargs: _DatadogLoggingKwargs,
-        response_obj: object,
-        start_time: datetime.datetime,
-        end_time: datetime.datetime,
-    ) -> None:
+    async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
         """
         Async Log success events to Datadog
 
@@ -298,13 +277,7 @@ class DataDogLogger(
         except Exception as e:
             verbose_logger.exception("Datadog Layer Error - %s\n%s", e, traceback.format_exc())
 
-    async def async_log_failure_event(
-        self,
-        kwargs: _DatadogLoggingKwargs,
-        response_obj: object,
-        start_time: datetime.datetime,
-        end_time: datetime.datetime,
-    ) -> None:
+    async def async_log_failure_event(self, kwargs, response_obj, start_time, end_time):
         try:
             verbose_logger.debug("Datadog: Logging - Enters logging function for model %s", kwargs)
             await self._log_async_event(kwargs, response_obj, start_time, end_time)
@@ -430,7 +403,7 @@ class DataDogLogger(
             self.log_queue = batch_to_send + self.log_queue
             verbose_logger.exception("Datadog Error sending batch API - %s\n%s", e, traceback.format_exc())
 
-    async def _send_with_413_split(self, batch: list[DatadogPayload]) -> list[DatadogPayload]:
+    async def _send_with_413_split(self, batch: list) -> list:
         """
         Send a batch, halving any sub-batch that exceeds Datadog's intake limits before
         sending, and halving again on a 413 (payload too large) response, since Datadog
@@ -480,7 +453,7 @@ class DataDogLogger(
                 if not self.log_queue:
                     self.last_flush_time = time.time()
 
-    def log_success_event(self, kwargs, response_obj, start_time: datetime.datetime, end_time: datetime.datetime):
+    def log_success_event(self, kwargs, response_obj, start_time, end_time):
         """
         Sync Log success events to Datadog
 
@@ -528,13 +501,7 @@ class DataDogLogger(
         except Exception as e:
             verbose_logger.exception("Datadog Layer Error - %s\n%s", e, traceback.format_exc())
 
-    async def _log_async_event(
-        self,
-        kwargs: _DatadogLoggingKwargs,
-        response_obj: object,
-        start_time: datetime.datetime,
-        end_time: datetime.datetime,
-    ) -> None:
+    async def _log_async_event(self, kwargs, response_obj, start_time, end_time):
         dd_payload: Final = self.create_datadog_logging_payload(
             kwargs=kwargs,
             response_obj=response_obj,
@@ -644,7 +611,7 @@ class DataDogLogger(
         parent_otel_span: object = None,
         start_time: datetimeObj | float | None = None,
         end_time: float | datetimeObj | None = None,
-        event_metadata: Mapping[str, object] | None = None,
+        event_metadata: dict | None = None,
     ):
         """
         Logs failures from Redis, Postgres (Adjacent systems), as 'WARNING' on DataDog
@@ -678,7 +645,7 @@ class DataDogLogger(
         parent_otel_span: object = None,
         start_time: datetimeObj | float | None = None,
         end_time: float | datetimeObj | None = None,
-        event_metadata: Mapping[str, object] | None = None,
+        event_metadata: dict | None = None,
     ):
         """
         Logs success from Redis, Postgres (Adjacent systems), as 'INFO' on DataDog
@@ -713,7 +680,7 @@ class DataDogLogger(
     def _create_v0_logging_payload(
         self,
         kwargs: dict,
-        response_obj: _V0LoggedResponse,
+        response_obj: Any,
         start_time: datetime.datetime,
         end_time: datetime.datetime,
     ) -> DatadogPayload:
@@ -730,15 +697,18 @@ class DataDogLogger(
         optional_params: Final = kwargs.get("optional_params", {})
         call_type: Final = kwargs.get("call_type", "litellm.completion")
         cache_hit: Final = kwargs.get("cache_hit", False)
-        raw_usage: Final = response_obj["usage"]
+        usage = response_obj["usage"]
         id: Final = response_obj.get("id", str(uuid.uuid4()))
-        usage: Final = dict(raw_usage)
+        usage = dict(usage)
         try:
             response_time = (end_time - start_time).total_seconds() * 1000
         except Exception:
             response_time = None
 
-        response_fields: Final = _v0_response_fields(response_obj)
+        try:
+            response_obj = dict(response_obj)
+        except Exception:
+            response_obj = response_obj
 
         # Clean Metadata before logging - never log raw metadata
         # the raw metadata can contain circular references which leads to infinite recursion
@@ -769,7 +739,7 @@ class DataDogLogger(
             "model_parameters": optional_params,
             "spend": kwargs.get("response_cost", 0),
             "messages": messages,
-            "response": response_fields,
+            "response": response_obj,
             "usage": usage,
             "metadata": clean_metadata,
         }

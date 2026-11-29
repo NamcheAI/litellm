@@ -97,11 +97,8 @@ import { EmailEventSettingsResponse, EmailEventSettingsUpdateRequest } from "./e
 import type {
   ListPluginsResponse,
   SkillRegisterRequest,
-  SkillHubRegisterRequest,
   SkillMutationResponse,
   SkillImport,
-  SkillUpdate,
-  SkillUploadMetadata,
 } from "./claude_code_plugins/types";
 import type { ModelBudgetUsage, ModelMaxBudget } from "./key_team_helpers/ModelMaxBudgetEditor";
 import type { StoredModelMaxBudget } from "./key_team_helpers/modelMaxBudgetPayload";
@@ -1082,24 +1079,14 @@ export const userCreateCall = async (
   }
 };
 
-export const keyDeleteCall = async (accessToken: string, user_key: string | string[]) => {
+export const keyDeleteCall = async (accessToken: string, user_key: string) => {
   try {
-    return await apiClient.post(`/key/delete`, {
-      accessToken,
-      body: { keys: typeof user_key === "string" ? [user_key] : user_key },
-    });
+    return await apiClient.post(`/key/delete`, { accessToken, body: { keys: [user_key] } });
   } catch (error) {
-    console.error("Failed to delete key:", error);
+    console.error("Failed to create key:", error);
     throw error;
   }
 };
-
-export type BulkKeyUpdateResponse = components["schemas"]["BulkUpdateKeyResponse"];
-
-export const keyBulkUpdateCall = (
-  accessToken: string,
-  keys: components["schemas"]["BulkUpdateKeyRequestItem"][],
-): Promise<BulkKeyUpdateResponse> => apiClient.post("/key/bulk_update", { accessToken, body: { keys } });
 
 export const userDeleteCall = async (accessToken: string, userIds: string[]) => {
   try {
@@ -1168,9 +1155,6 @@ export interface UserInfoV2Response {
   user_role: string | null;
   spend: number;
   max_budget: number | null;
-  rollover_max_budget?: number | null;
-  rollover_credit?: number | null;
-  effective_max_budget?: number | null;
   tpm_limit?: number | null;
   rpm_limit?: number | null;
   models: string[];
@@ -1202,19 +1186,11 @@ export const userGetInfoV2 = async (accessToken: string, userId?: string): Promi
   }
 };
 
-export const teamInfoCall = async (
-  accessToken: string,
-  teamID: string | null,
-  options?: { keyLimit?: number; includeMembers?: boolean },
-) => {
+export const teamInfoCall = async (accessToken: string, teamID: string | null, options?: { keyLimit?: number }) => {
   try {
     return await apiClient.get(`/team/info`, {
       accessToken,
-      query: {
-        team_id: teamID || undefined,
-        key_limit: options?.keyLimit,
-        include_members: options?.includeMembers === false ? false : undefined,
-      },
+      query: { team_id: teamID || undefined, key_limit: options?.keyLimit },
     });
   } catch (error) {
     console.error("Failed to create key:", error);
@@ -1495,15 +1471,11 @@ export const dailyActivityExportCall = (
   entity: DailyActivityEntity,
   req: DailyActivityRequest,
   exportType: ExportType,
-  { format, includeMetadata = false }: { format: ExportFormat; includeMetadata?: boolean },
+  format: ExportFormat,
 ): Promise<Blob> =>
   apiClient.getBlob(`/${entity}/daily/activity/export`, {
     accessToken: req.accessToken,
-    query: dailyActivityQuery(entity, req, {
-      export_type: exportType,
-      format,
-      ...(includeMetadata ? { include_metadata: "true" } : {}),
-    }),
+    query: dailyActivityQuery(entity, req, { export_type: exportType, format }),
   });
 
 export const userDailyActivityUserPageCall = (
@@ -1904,7 +1876,7 @@ export const modelAvailableCall = async (
 
 export const userFilterUICall = async (accessToken: string, params: URLSearchParams) => {
   try {
-    return await apiClient.get<components["schemas"]["LiteLLM_UserTableFiltered"][]>(`/user/filter/ui`, {
+    return await apiClient.get(`/user/filter/ui`, {
       accessToken,
       query: {
         user_email: params.get("user_email") || undefined,
@@ -1935,7 +1907,6 @@ interface UiSpendLogsParams {
   span_type?: string;
   /** Filter by model name (e.g. "gpt-4") */
   model?: string;
-  model_group?: string;
   /** Filter by model ID (litellm model deployment id) */
   model_id?: string;
   key_alias?: string;
@@ -6936,22 +6907,24 @@ export const getSkillHubSkill = (accessToken: string, name: string) =>
     accessToken,
   });
 
-export const importSkillHubSkill = (accessToken: string, body: SkillImport | SkillHubRegisterRequest) =>
+export const importSkillHubSkill = (accessToken: string, body: SkillImport) =>
   apiClient.post<SkillMutationResponse>("/skill-hub/skills/import", { accessToken, body });
 
-export const updateSkillHubSkill = (accessToken: string, name: string, body: SkillUpdate) =>
-  apiClient.put<SkillMutationResponse>(`/skill-hub/skills/${encodeURIComponent(name)}`, { accessToken, body });
+export const updateSkillHubSkill = (
+  accessToken: string,
+  name: string,
+  body: components["schemas"]["SkillHubMetadata"],
+) => apiClient.put<SkillMutationResponse>(`/skill-hub/skills/${encodeURIComponent(name)}`, { accessToken, body });
 
 export const uploadSkillHubSkill = (
   accessToken: string,
   file: File,
   version: string,
-  { skill, metadata }: { skill?: components["schemas"]["SkillHubSkill"]; metadata?: SkillUploadMetadata } = {},
+  skill?: components["schemas"]["SkillHubSkill"],
 ): Promise<SkillMutationResponse> => {
   const body = new FormData();
   body.append("file", file);
   if (version.trim()) body.append("version", version.trim());
-  if (!skill && metadata) body.append("metadata", JSON.stringify(metadata));
   if (skill?.updated_at) body.append("expected_updated_at", skill.updated_at);
   return skill
     ? apiClient.put(`/skill-hub/skills/${encodeURIComponent(skill.name)}/upload`, { accessToken, rawBody: body })
@@ -6992,12 +6965,12 @@ export const uploadSkillSubmission = (
   accessToken: string,
   submission: components["schemas"]["SkillHubSubmission"],
   file: File,
-  version?: string,
+  version: string,
 ): Promise<components["schemas"]["SkillHubSubmission"]> => {
   const body = new FormData();
   body.append("file", file);
   body.append("expected_revision", String(submission.revision ?? 0));
-  if (version !== undefined) body.append("version", version.trim());
+  if (version.trim()) body.append("version", version.trim());
   return apiClient.put(`/skill-hub/submissions/${encodeURIComponent(submission.id)}/upload`, {
     accessToken,
     rawBody: body,

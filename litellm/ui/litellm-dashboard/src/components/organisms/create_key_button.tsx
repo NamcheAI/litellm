@@ -1,6 +1,4 @@
 "use client";
-import { LensCreateField } from "@/components/lens/LensControls";
-import { readLensPolicy, readLensPolicyJson, type LensPolicy } from "@/components/lens/lensPolicy";
 import { useTerminology } from "@/contexts/TerminologyContext";
 import { keyKeys } from "@/app/(dashboard)/hooks/keys/useKeys";
 import { useOrganizations } from "@/app/(dashboard)/hooks/organizations/useOrganizations";
@@ -29,7 +27,7 @@ import { PaginatedSearchSelect } from "@/components/shared/PaginatedSearchSelect
 import { SearchSelect, type SearchSelectOption } from "@/components/shared/SearchSelect";
 import { TagsInput } from "@/app/(dashboard)/guardrails/_components/content_filter/TagsInput";
 import { ChevronDown, Info } from "lucide-react";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { type Control, useForm, useWatch, type UseFormSetValue } from "react-hook-form";
 import { isProxyAdminRole, rolesWithWriteAccess } from "../../utils/roles";
 import AgentSelector from "../agent_management/AgentSelector";
@@ -97,11 +95,9 @@ import NumericalInput from "../shared/numerical_input";
 import VectorStoreSelector from "../vector_store_management/VectorStoreSelector";
 import {
   administersTeam,
-  canCreateKeyInTeam,
   anotherUserScope,
   effectiveKeyOwner,
   isTeamMemberOwner,
-  keyOwnerOption,
   teamMemberOwnerOptions,
   teamMemberOwnerPlaceholder,
 } from "./createKeyOwnerAccess";
@@ -210,6 +206,12 @@ interface CreateKeyProps {
   prefillData?: CreateKeyPrefillData;
 }
 
+interface User {
+  user_id: string;
+  user_email: string | null;
+  role?: string;
+}
+
 export const fetchTeamModels = async (
   userID: string,
   userRole: string,
@@ -277,12 +279,12 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
   const { data: projects, isLoading: isProjectsLoading } = useProjects();
   const { data: uiSettingsData } = useUISettings();
   const { data: tagsData } = useTags();
+  const enableProjectsUI = Boolean(uiSettingsData?.values?.enable_projects_ui);
   const disableCustomApiKeys = Boolean(uiSettingsData?.values?.disable_custom_api_keys);
   const tagOptions = tagsData ? Object.values(tagsData).map((tag) => ({ value: tag.name, label: tag.name })) : [];
   const queryClient = useQueryClient();
-  const initialTeam = team && canCreateKeyInTeam(team, { userRole, userId: userID }) ? team : null;
   const [formDefaults] = useState<MountedFormValues>(() => ({
-    team_id: initialTeam?.team_id ?? null,
+    team_id: team ? team.team_id : null,
     key_type: "llm_api",
     tpm_limit_type: null,
     rpm_limit_type: null,
@@ -307,8 +309,7 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
   const [policiesList, setPoliciesList] = useState<string[]>([]);
   const [promptsList, setPromptsList] = useState<string[]>([]);
   const [loggingSettings, setLoggingSettings] = useState<any[]>([]);
-  const [lensPolicy, setLensPolicy] = useState<LensPolicy>(null);
-  const [selectedCreateKeyTeam, setSelectedCreateKeyTeam] = useState<Team | null>(initialTeam);
+  const [selectedCreateKeyTeam, setSelectedCreateKeyTeam] = useState<Team | null>(team);
   const [selectedOrganizationId, setSelectedOrganizationId] = useState<string | null>(null);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [isCreateUserModalVisible, setIsCreateUserModalVisible] = useState(false);
@@ -337,25 +338,6 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
   const ownerScope = anotherUserScope(keyOwnerViewer);
   const keyOwner = effectiveKeyOwner(requestedKeyOwner, ownerScope);
   const ownerLimitedToTeamMembers = keyOwner === "another_user" && ownerScope === "team_members";
-  const canCreateInAnyTeam = isProxyAdminRole(userRole ?? "") && !ownerLimitedToTeamMembers;
-  const filterTeam = useCallback(
-    (candidate: Team, owner: string = keyOwner) =>
-      owner === "another_user" && ownerScope === "team_members"
-        ? administersTeam(candidate, userID)
-        : canCreateKeyInTeam(candidate, { userRole, userId: userID }, owner),
-    [keyOwner, ownerScope, userID, userRole],
-  );
-  const eligibleProjects = useMemo(() => {
-    if (canCreateInAnyTeam) return projects;
-    return projects?.filter((project) => {
-      if (project.team_id == null) return true;
-      const projectTeam =
-        selectedCreateKeyTeam?.team_id === project.team_id
-          ? selectedCreateKeyTeam
-          : teams?.find((candidate) => candidate.team_id === project.team_id);
-      return projectTeam != null && filterTeam(projectTeam);
-    });
-  }, [projects, teams, selectedCreateKeyTeam, filterTeam, canCreateInAnyTeam]);
   const memberOwnerOptions = teamMemberOwnerOptions(selectedCreateKeyTeam, userID);
   const createKeyOwner = form.watch("user_id");
   useEffect(() => {
@@ -368,7 +350,6 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
     setApiKey(null);
     setSelectedCreateKeyTeam(null);
     form.reset(formDefaults);
-    setLensPolicy(null);
     setLoggingSettings([]);
     setDisabledCallbacks([]);
     setKeyType("llm_api");
@@ -475,7 +456,7 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
         // Set team - find the team by ID and set it (only if team exists in user's teams)
         if (prefillData.team_id) {
           const selectedTeam = teams?.find((t) => t.team_id === prefillData.team_id) || null;
-          if (selectedTeam && filterTeam(selectedTeam, prefillData.owned_by)) {
+          if (selectedTeam) {
             setSelectedCreateKeyTeam(selectedTeam);
             form.setValue("team_id", prefillData.team_id);
           }
@@ -499,7 +480,7 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
         }
       }
     }
-  }, [autoOpenCreate, prefillData, teams, hasPrefilled, form, userRole, filterTeam]);
+  }, [autoOpenCreate, prefillData, teams, hasPrefilled, form, userRole]);
 
   // Check if team selection is required
   const isTeamSelectionRequired = modelsToPick.includes("no-default-models");
@@ -509,7 +490,6 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
     try {
       const input: KeyCreateInput = {
         formValues,
-        lensPolicy,
         existingKeys: data,
         keyOwner,
         userID,
@@ -557,7 +537,6 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
       setApiKey(response["key"]);
       toast.success(t("createKey.toasts.created"));
       form.reset(formDefaults);
-      setLensPolicy(null);
       setBudgetLimits([]);
       setTagRateLimits([]);
       setBudgetFallbacks({});
@@ -634,29 +613,17 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
 
   // Sync team when project is selected but teams loaded later (race condition)
   useEffect(() => {
-    if (!selectedProjectId || !teams || !eligibleProjects) return;
-    const project = eligibleProjects.find((p) => p.project_id === selectedProjectId);
-    if (!project) {
-      setSelectedProjectId(null);
-      form.setValue("project_id", null);
-      return;
-    }
+    if (!selectedProjectId || !teams) return;
+    const project = projects?.find((p) => p.project_id === selectedProjectId);
     if (!project?.team_id) return;
     // If team is already set correctly, skip
     if (selectedCreateKeyTeam?.team_id === project.team_id) return;
     const projectTeam = teams.find((t) => t.team_id === project.team_id) || null;
-    const eligibleProjectTeam = projectTeam && filterTeam(projectTeam) ? projectTeam : null;
-    setSelectedCreateKeyTeam(eligibleProjectTeam);
-    form.setValue("team_id", eligibleProjectTeam?.team_id ?? (canCreateInAnyTeam ? project.team_id : null));
-  }, [
-    teams,
-    selectedProjectId,
-    eligibleProjects,
-    filterTeam,
-    selectedCreateKeyTeam?.team_id,
-    form,
-    canCreateInAnyTeam,
-  ]);
+    if (projectTeam) {
+      setSelectedCreateKeyTeam(projectTeam);
+      form.setValue("team_id", projectTeam.team_id);
+    }
+  }, [teams, selectedProjectId, projects]);
 
   // Add a callback function to handle user creation
   const handleUserCreated = (userId: string) => {
@@ -685,7 +652,13 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
       const response = await userFilterUICall(accessToken, params);
       if (!isLatestSearch()) return;
 
-      setUserOptions(response.map(keyOwnerOption));
+      const data: User[] = response;
+      const options: SearchSelectOption[] = data.map((user) => ({
+        label: user.user_email ? `${user.user_email} (${user.user_id})` : user.user_id,
+        value: user.user_id,
+      }));
+
+      setUserOptions(options);
     } catch (error) {
       console.error("Error fetching users:", error);
       if (isLatestSearch()) toast.fromError(t("createKey.toasts.userSearchFailed"));
@@ -720,7 +693,8 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
 
   const changeKeyOwner = (owner: string) => {
     setKeyOwner(owner);
-    if (selectedCreateKeyTeam && !filterTeam(selectedCreateKeyTeam, owner)) {
+    const limitsOwnerToTeamMembers = owner === "another_user" && ownerScope === "team_members";
+    if (limitsOwnerToTeamMembers && selectedCreateKeyTeam && !administersTeam(selectedCreateKeyTeam, userID)) {
       selectTeam(null);
       form.setValue("team_id", null);
     }
@@ -735,7 +709,6 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
   }, [ownerLimitedToTeamMembers, selectedCreateKeyTeam, userID, form]);
 
   const changeProject = (write: FieldWrite) => (projectId: string | null) => {
-    if (projectId && !eligibleProjects?.some((project) => project.project_id === projectId)) return;
     write(projectId);
     if (!projectId) {
       setSelectedProjectId(null);
@@ -842,11 +815,6 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
           </DialogHeader>
           <MountedFormProvider value={mountedForm}>
             <form onSubmit={handleSubmit}>
-              <LensCreateField
-                policy={lensPolicy ?? readLensPolicyJson(form.watch("metadata"))}
-                teamPolicy={readLensPolicy(selectedCreateKeyTeam?.metadata)}
-                onChange={setLensPolicy}
-              />
               {/* Section 1: Key Ownership */}
               <div className="mb-8">
                 <h3 className="text-lg font-medium text-foreground mb-4">{t("createKey.sections.ownership")}</h3>
@@ -958,34 +926,36 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
                       disabled={selectedProjectId !== null}
                       organizationId={selectedOrganizationId}
                       onTeamSelect={selectTeam}
-                      filterTeam={filterTeam}
+                      filterTeam={ownerLimitedToTeamMembers ? (team) => administersTeam(team, userID) : undefined}
                     />
                   )}
                 </MountedFormField>
                 {ownerLimitedToTeamMembers && ownerField}
-                <MountedFormField
-                  label={
-                    <span>
-                      {t("createKey.project.label")}{" "}
-                      <SimpleTooltip content={t("createKey.project.tooltip")}>
-                        <Info className="ml-1 inline size-3.5 align-text-bottom" />
-                      </SimpleTooltip>
-                    </span>
-                  }
-                  name="project_id"
-                  className="mt-4"
-                >
-                  {(control) => (
-                    <ProjectDropdown
-                      id={control.id}
-                      value={typeof control.value === "string" ? control.value : null}
-                      projects={eligibleProjects}
-                      teamId={selectedCreateKeyTeam?.team_id}
-                      loading={isProjectsLoading || !teams}
-                      onChange={changeProject(control.onChange)}
-                    />
-                  )}
-                </MountedFormField>
+                {enableProjectsUI && (
+                  <MountedFormField
+                    label={
+                      <span>
+                        {t("createKey.project.label")}{" "}
+                        <SimpleTooltip content={t("createKey.project.tooltip")}>
+                          <Info className="ml-1 inline size-3.5 align-text-bottom" />
+                        </SimpleTooltip>
+                      </span>
+                    }
+                    name="project_id"
+                    className="mt-4"
+                  >
+                    {(control) => (
+                      <ProjectDropdown
+                        id={control.id}
+                        value={typeof control.value === "string" ? control.value : null}
+                        projects={projects}
+                        teamId={selectedCreateKeyTeam?.team_id}
+                        loading={isProjectsLoading || !teams}
+                        onChange={changeProject(control.onChange)}
+                      />
+                    )}
+                  </MountedFormField>
+                )}
               </div>
 
               {/* Show message when team selection is required */}

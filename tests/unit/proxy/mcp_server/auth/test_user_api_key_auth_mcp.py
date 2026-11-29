@@ -27,7 +27,6 @@ from litellm.proxy._types import (
     SpecialMCPServerNames,
     UserAPIKeyAuth,
 )
-from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
 from litellm.proxy.mcp_server.auth.user_api_key_auth_mcp import (
     MCPRequestHandler,
     UnloadableEntitlementError,
@@ -35,9 +34,7 @@ from litellm.proxy.mcp_server.auth.user_api_key_auth_mcp import (
     is_mcp_admitted_user_subject,
 )
 from litellm.proxy.utils import InternalUsageCache
-from litellm.redis.stores.auth_cache import AuthObject
 from litellm.types.agents import AgentCaller
-from tests.unit.proxy.rust_auth_stores import RustAuthStores
 
 
 @pytest.mark.parametrize(
@@ -2700,8 +2697,8 @@ class TestMCPDelegateAuthToUpstream:
             patch.dict(proxy_server.general_settings, {"enable_jwt_auth": True}),
             patch.object(proxy_server, "premium_user", True),
             patch.object(proxy_server, "user_custom_auth", None),
-            patch.object(proxy_server, "litellm_jwtauth", LiteLLM_JWTAuth()),
-            patch("litellm.proxy.auth.jwt.verify", auth_jwt),
+            patch.object(proxy_server.jwt_handler, "auth_jwt", auth_jwt),
+            patch.object(proxy_server.jwt_handler, "litellm_jwtauth", LiteLLM_JWTAuth(), create=True),
             patch.dict(os.environ),
         ):
             os.environ.pop("JWT_ISSUER", None)
@@ -2930,9 +2927,7 @@ class TestMCPDelegateAuthToUpstream:
     @staticmethod
     @contextlib.contextmanager
     def _idp_auth_enabled(
-        mechanism: Literal["oauth2", "oauth2_proxy"],
-        verify: AsyncMock,
-        premium: bool = True,
+        mechanism: Literal["oauth2", "oauth2_proxy"], verify: AsyncMock, premium: bool = True
     ) -> Iterator[None]:
         from litellm.proxy import proxy_server
         from litellm.proxy.auth.oauth2_check import Oauth2Handler
@@ -2992,11 +2987,7 @@ class TestMCPDelegateAuthToUpstream:
         ids=["granted-user", "user-not-granted", "token-inactive", "provider-rejects-token"],
     )
     async def test_delegate_oauth2_introspects_once_and_follows_the_jwt_rules(
-        self,
-        provider_status: int,
-        active: bool,
-        allowed_server_ids: Sequence[str],
-        expected_user_id: str | None,
+        self, provider_status: int, active: bool, allowed_server_ids: Sequence[str], expected_user_id: str | None
     ) -> None:
         """The provider is asked about the token once per request. A token it vouches for admits a granted
         user by name, and one it reports inactive or rejects outright is forwarded anonymously instead of
@@ -3015,7 +3006,7 @@ class TestMCPDelegateAuthToUpstream:
             patch.object(proxy_server, "user_custom_auth", None),
             patch.object(proxy_server, "master_key", "sk-fixture-master"),
             patch.object(proxy_server, "prisma_client", None),
-            patch.object(proxy_server, "user_api_key_cache", UserApiKeyCache()),
+            patch.object(proxy_server, "user_api_key_cache", DualCache()),
             patch.dict(
                 os.environ,
                 {
@@ -5348,8 +5339,9 @@ class TestAgentMCPPermissions:
         ``object_permission_id`` and then defer to the shared
         ``get_object_permission`` helper so cache entries are shared with the
         org / team / key paths."""
+        from litellm.caching.dual_cache import DualCache
 
-        cache = UserApiKeyCache()
+        cache = DualCache()
         agent_row = MagicMock()
         agent_row.object_permission_id = "perm-xyz"
         prisma_client = MagicMock()
@@ -5385,8 +5377,9 @@ class TestAgentMCPPermissions:
     async def test_get_agent_object_permission_caches_missing_permission(self):
         """When the agent has no ``object_permission_id`` the sentinel must be
         cached so subsequent requests do not hit the DB again."""
+        from litellm.caching.dual_cache import DualCache
 
-        cache = UserApiKeyCache()
+        cache = DualCache()
         agent_row = MagicMock()
         agent_row.object_permission_id = None
         prisma_client = MagicMock()
@@ -9083,12 +9076,7 @@ class TestUserSubjectTeamUnion:
         one cross-team user drain several teams' buckets on a single call, blocking their other
         members for access those teams did not provide. Exactly one source is charged, and it is the
         SAME source billing picks — one owner for both, so they cannot disagree."""
-        from litellm.proxy.hooks.parallel_request_limiter_v3 import (
-            PROXY_MaxParallelRequestsHandler_v3,
-            _mcp_scope,
-            run_scoped,
-        )
-        from litellm.types.mcp_server.mcp_server_manager import MCPServer
+        from litellm.proxy.hooks.parallel_request_limiter_v3 import PROXY_MaxParallelRequestsHandler_v3
 
         t1 = _make_team("t1", ["srv1"])
         t1.metadata = {"mcp_rpm_limit": {"srv1": 5}}
@@ -9101,14 +9089,10 @@ class TestUserSubjectTeamUnion:
         assert auth.mcp_source_team_rpm_limits == {"t1": {"srv1": 5}}, "t2's shared bucket is untouched"
         assert billed is not None and billed.team_id == "t1", "throttling and billing pick the same source"
 
-        server = MCPServer(server_id="srv1", name="srv1", server_name="srv1", transport="http")
+        descriptors: list = []
         limiter = PROXY_MaxParallelRequestsHandler_v3(internal_usage_cache=InternalUsageCache(DualCache()))
-        scoped = await run_scoped(
-            limiter, auth, {}, {"kind": "mcp", **_mcp_scope(auth, server)}, {"kind": "build"}, lookups=False
-        )
-        charged = {
-            d["value"]: d["rate_limit"]["requests_per_unit"] for d in scoped.descriptors if d["key"] == "mcp_per_team"
-        }
+        limiter._add_mcp_per_team_rate_limit_descriptor(auth, "srv1", descriptors)
+        charged = {d["value"]: d["rate_limit"]["requests_per_unit"] for d in descriptors}
         assert charged == {"t1:srv1": 5}, "only the attributing team's bucket is charged"
 
     async def test_direct_user_grant_charges_no_team_bucket(self):
@@ -10523,28 +10507,30 @@ class TestUserMCPEntitlement:
 class TestGetUserObjectPermission:
     """Resolution of the ``user_id -> object_permission_id -> grants`` chain."""
 
-    def _prisma_with_user(self, stores: RustAuthStores, user_row, user_id: str):
+    def _prisma_with_user(self, user_row):
         prisma_client = MagicMock()
         from litellm.proxy._types import LiteLLM_UserTable
 
-        if user_row is not None:
-            stores.user.rows[user_id] = LiteLLM_UserTable(
-                user_id=user_id, object_permission_id=user_row.object_permission_id
-            ).model_dump()
+        row = (
+            LiteLLM_UserTable(user_id="human", object_permission_id=user_row.object_permission_id)
+            if user_row is not None
+            else None
+        )
+        prisma_client.db.litellm_usertable.find_unique = AsyncMock(return_value=row)
         return prisma_client
 
-    async def test_resolves_through_the_shared_permission_cache(self, rust_auth_stores: RustAuthStores):
+    async def test_resolves_through_the_shared_permission_cache(self):
         from litellm.caching.dual_cache import DualCache
 
         user_row = MagicMock()
         user_row.object_permission_id = "perm-1"
-        prisma_client = self._prisma_with_user(rust_auth_stores, user_row, "human-shared")
+        prisma_client = self._prisma_with_user(user_row)
         auth = UserAPIKeyAuth(api_key="sk-test", user_id="human-shared")
         expected = MagicMock()
 
         with (
             patch("litellm.proxy.proxy_server.prisma_client", prisma_client),
-            patch("litellm.proxy.proxy_server.user_api_key_cache", UserApiKeyCache()),
+            patch("litellm.proxy.proxy_server.user_api_key_cache", DualCache()),
             patch(
                 "litellm.proxy.proxy_server.proxy_logging_obj",
                 MagicMock(service_logging_obj=MagicMock(async_service_success_hook=AsyncMock())),
@@ -10559,21 +10545,22 @@ class TestGetUserObjectPermission:
             assert mock_get_perm.await_args.kwargs["object_permission_id"] == "perm-1"
 
             # The user_id -> object_permission_id link is cached, so the user row is read once.
-            reads = len(rust_auth_stores.user.sign_ins)
+            prisma_client.db.litellm_usertable.find_unique.reset_mock()
             await MCPRequestHandler._get_user_object_permission(auth)
-            assert len(rust_auth_stores.user.sign_ins) == reads
+            prisma_client.db.litellm_usertable.find_unique.assert_not_called()
 
-    async def test_caches_a_sentinel_for_a_human_with_no_entitlement(self, rust_auth_stores: RustAuthStores):
+    async def test_caches_a_sentinel_for_a_human_with_no_entitlement(self):
         """A human without an entitlement is the common case and must cost no DB read per request."""
+        from litellm.caching.dual_cache import DualCache
 
         user_row = MagicMock()
         user_row.object_permission_id = None
-        prisma_client = self._prisma_with_user(rust_auth_stores, user_row, "human-no-perm")
+        prisma_client = self._prisma_with_user(user_row)
         auth = UserAPIKeyAuth(api_key="sk-test", user_id="human-no-perm")
 
         with (
             patch("litellm.proxy.proxy_server.prisma_client", prisma_client),
-            patch("litellm.proxy.proxy_server.user_api_key_cache", UserApiKeyCache()),
+            patch("litellm.proxy.proxy_server.user_api_key_cache", DualCache()),
             patch(
                 "litellm.proxy.proxy_server.proxy_logging_obj",
                 MagicMock(service_logging_obj=MagicMock(async_service_success_hook=AsyncMock())),
@@ -10583,21 +10570,22 @@ class TestGetUserObjectPermission:
             assert await MCPRequestHandler._get_user_object_permission(auth) is None
             assert await MCPRequestHandler._get_user_object_permission(auth) is None
             mock_get_perm.assert_not_awaited()
-            assert len(rust_auth_stores.user.sign_ins) == 1
+            prisma_client.db.litellm_usertable.find_unique.assert_awaited_once()
 
     @pytest.mark.parametrize("fresh_policy", [False, True])
-    async def test_missing_user_row_places_no_ceiling(self, rust_auth_stores: RustAuthStores, fresh_policy):
+    async def test_missing_user_row_places_no_ceiling(self, fresh_policy):
         """Whether this human is entitled at all is unknown when their row is absent, which is the
         state before the level existed, so it must not deny."""
+        from litellm.caching.dual_cache import DualCache
 
-        prisma_client = self._prisma_with_user(rust_auth_stores, None, "ghost")
+        prisma_client = self._prisma_with_user(None)
         auth = UserAPIKeyAuth(api_key="sk-test", user_id="ghost")
         auth.requires_fresh_policy = fresh_policy
         prisma_client.writer_db = prisma_client.db
 
         with (
             patch("litellm.proxy.proxy_server.prisma_client", prisma_client),
-            patch("litellm.proxy.proxy_server.user_api_key_cache", UserApiKeyCache()),
+            patch("litellm.proxy.proxy_server.user_api_key_cache", DualCache()),
             patch(
                 "litellm.proxy.proxy_server.proxy_logging_obj",
                 MagicMock(service_logging_obj=MagicMock(async_service_success_hook=AsyncMock())),
@@ -10605,16 +10593,16 @@ class TestGetUserObjectPermission:
         ):
             assert await MCPRequestHandler._get_user_object_permission(auth) is None
 
-    async def test_unreadable_user_row_places_no_ceiling(self, rust_auth_stores: RustAuthStores):
+    async def test_unreadable_user_row_places_no_ceiling(self):
         from litellm.caching.dual_cache import DualCache
 
         prisma_client = MagicMock()
-        rust_auth_stores.user.error = Exception("db down")
+        prisma_client.db.litellm_usertable.find_unique = AsyncMock(side_effect=Exception("db down"))
         auth = UserAPIKeyAuth(api_key="sk-test", user_id="human-db-down")
 
         with (
             patch("litellm.proxy.proxy_server.prisma_client", prisma_client),
-            patch("litellm.proxy.proxy_server.user_api_key_cache", UserApiKeyCache()),
+            patch("litellm.proxy.proxy_server.user_api_key_cache", DualCache()),
             patch(
                 "litellm.proxy.proxy_server.proxy_logging_obj",
                 MagicMock(service_logging_obj=MagicMock(async_service_success_hook=AsyncMock())),
@@ -10622,18 +10610,19 @@ class TestGetUserObjectPermission:
         ):
             assert await MCPRequestHandler._get_user_object_permission(auth) is None
 
-    async def test_named_but_unreadable_permission_raises(self, rust_auth_stores: RustAuthStores):
+    async def test_named_but_unreadable_permission_raises(self):
         """A KNOWN entitlement with unknown contents is indeterminate: it must surface so the callers
         can deny rather than serve the wider key scope."""
+        from litellm.caching.dual_cache import DualCache
 
         user_row = MagicMock()
         user_row.object_permission_id = "perm-gone"
-        prisma_client = self._prisma_with_user(rust_auth_stores, user_row, "human-dangling")
+        prisma_client = self._prisma_with_user(user_row)
         auth = UserAPIKeyAuth(api_key="sk-test", user_id="human-dangling")
 
         with (
             patch("litellm.proxy.proxy_server.prisma_client", prisma_client),
-            patch("litellm.proxy.proxy_server.user_api_key_cache", UserApiKeyCache()),
+            patch("litellm.proxy.proxy_server.user_api_key_cache", DualCache()),
             patch(
                 "litellm.proxy.proxy_server.proxy_logging_obj",
                 MagicMock(service_logging_obj=MagicMock(async_service_success_hook=AsyncMock())),
@@ -10681,10 +10670,11 @@ def _agent_prisma(object_permission_id=None, side_effect=None):
 
 @contextlib.contextmanager
 def _entitlement_fault_globals(prisma_client=None, user_api_key_cache=None):
+    from litellm.caching.dual_cache import DualCache
 
     with (
         patch("litellm.proxy.proxy_server.prisma_client", prisma_client or MagicMock()),
-        patch("litellm.proxy.proxy_server.user_api_key_cache", user_api_key_cache or UserApiKeyCache()),
+        patch("litellm.proxy.proxy_server.user_api_key_cache", user_api_key_cache or DualCache()),
         patch("litellm.proxy.proxy_server.proxy_logging_obj", _proxy_logging_with_awaitable_hooks()),
     ):
         yield
@@ -10833,15 +10823,17 @@ class TestEntitlementFaultSemantics:
 
 
 async def _cache_with_end_user(end_user_id, *, mcp_tool_permissions=None, object_permission_id=None):
-    """A real UserApiKeyCache already holding the end user row, so ``get_end_user_object`` answers from
+    """A real DualCache already holding the end user row, so ``get_end_user_object`` answers from
     cache and no ``litellm.`` internal has to be patched. ``object_permission_id`` without a
     permission body models a row that NAMES an entitlement the DB then fails to serve."""
+    from litellm.caching.dual_cache import DualCache
     from litellm.models.end_user import LiteLLM_EndUserTable
+    from litellm.proxy.common_utils.user_api_key_cache import end_user_cache_key
 
-    cache = UserApiKeyCache()
+    cache = DualCache()
     await cache.async_set_cache(
-        AuthObject.end_user(end_user_id),
-        LiteLLM_EndUserTable(
+        key=end_user_cache_key(end_user_id),
+        value=LiteLLM_EndUserTable(
             user_id=end_user_id,
             blocked=False,
             object_permission_id=object_permission_id or ("op-eu" if mcp_tool_permissions else None),
@@ -10962,25 +10954,22 @@ class TestScopedSessionAdmission:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [RuntimeError("unavailable"), ValueError("User doesn't exist in db")])
-async def test_fresh_mcp_user_permission_link_ignores_cached_and_replica_grants(
-    monkeypatch, rust_auth_stores: RustAuthStores, failure
-):
+async def test_fresh_mcp_user_permission_link_ignores_cached_and_replica_grants(monkeypatch, failure):
     from litellm.caching.dual_cache import DualCache
     from litellm.proxy import proxy_server
     from litellm.proxy._types import LiteLLM_UserTable
 
     cached = LiteLLM_UserTable(user_id="fresh-human", object_permission_id="revoked")
     current = LiteLLM_UserTable(user_id="fresh-human", object_permission_id="current")
-    cache = UserApiKeyCache()
-    await cache.async_set_cache(AuthObject.user("fresh-human"), cached)
+    cache = DualCache()
+    await cache.async_set_cache(key="fresh-human", value=cached)
     database = MagicMock()
-    users = rust_auth_stores.user
-    users.writer = {"fresh-human": current.model_dump()}
-    users.rows = {"fresh-human": cached.model_dump()}
+    database.writer_db.litellm_usertable.find_unique = AsyncMock(return_value=current)
+    database.db.litellm_usertable.find_unique = AsyncMock(return_value=cached)
     monkeypatch.setattr(proxy_server, "user_api_key_cache", cache)
     assert await MCPRequestHandler._user_object_permission_id("fresh-human", database, check_db_only=True) == "current"
-    assert all(writer for _, writer in users.sign_ins)
-    users.writer["fresh-human"] = failure
+    database.db.litellm_usertable.find_unique.assert_not_awaited()
+    database.writer_db.litellm_usertable.find_unique.side_effect = failure
     with pytest.raises(HTTPException) as denied:
         await MCPRequestHandler._user_object_permission_id("fresh-human", database, check_db_only=True)
     assert denied.value.status_code == 503
@@ -11050,21 +11039,20 @@ async def test_catalog_refresh_preserves_non_database_admission_and_resource_sco
 
 
 @pytest.mark.asyncio
-async def test_catalog_refresh_reads_current_user_org_without_losing_resource_scope(
-    monkeypatch, rust_auth_stores: RustAuthStores
-):
+async def test_catalog_refresh_reads_current_user_org_without_losing_resource_scope(monkeypatch):
     from types import SimpleNamespace
 
+    from litellm.caching.dual_cache import DualCache
     from litellm.proxy import proxy_server
     from litellm.proxy._types import LiteLLM_UserTable
 
     current = LiteLLM_UserTable(
         user_id="catalog-user", organization_id="current-org", user_role="internal_user", teams=[]
     )
-    rust_auth_stores.user.rows = {"catalog-user": current.model_dump()}
-    database = SimpleNamespace(writer_db=SimpleNamespace())
+    table = SimpleNamespace(find_unique=AsyncMock(return_value=current))
+    database = SimpleNamespace(writer_db=SimpleNamespace(litellm_usertable=table))
     monkeypatch.setattr(proxy_server, "prisma_client", database)
-    monkeypatch.setattr(proxy_server, "user_api_key_cache", UserApiKeyCache())
+    monkeypatch.setattr(proxy_server, "user_api_key_cache", DualCache())
     caller = UserAPIKeyAuth(user_id="catalog-user", org_id="previous-org", user_role="proxy_admin")
     caller.mcp_admitted_user_subject = True
     caller.mcp_session_resource_server_ids = ("scoped-server",)
@@ -11092,7 +11080,7 @@ async def test_catalog_refresh_uses_current_virtual_key_policy_and_keeps_session
         litellm_mcptoolsettable=SimpleNamespace(find_many=AsyncMock(return_value=[toolset]))
     )
     monkeypatch.setattr(proxy_server, "prisma_client", SimpleNamespace(db=tables, writer_db=tables))
-    monkeypatch.setattr(proxy_server, "user_api_key_cache", UserApiKeyCache())
+    monkeypatch.setattr(proxy_server, "user_api_key_cache", DualCache())
     current = UserAPIKeyAuth(
         object_permission=permission,
         object_permission_id="current-policy",
@@ -11603,12 +11591,12 @@ class TestAccessGroupToolOwnershipAndFaults:
         ):
             assert await MCPRequestHandler.get_allowed_tools_for_server("srv", auth) == ["read"]
 
-    async def test_duplicate_agent_group_ids_do_not_deny(self, rust_auth_stores: RustAuthStores):
+    async def test_duplicate_agent_group_ids_do_not_deny(self):
         auth = _key_auth_reaching("srv", agent_id="agent-1")
         groups = [_access_group("g", ["srv"], {"srv": ["read"]})]
         agent = MagicMock(access_group_ids=["g", "g"])
         with (
-            _entitlement_fault_globals(self._agent_prisma_with_own_tools(rust_auth_stores, ["read", "write"])),
+            _entitlement_fault_globals(self._agent_prisma_with_own_tools(["read", "write"])),
             patch(
                 "litellm.proxy.common_utils.registry_read_through.get_agent_with_read_through",
                 AsyncMock(return_value=agent),
@@ -11656,13 +11644,11 @@ class TestAccessGroupToolOwnershipAndFaults:
         ):
             assert await MCPRequestHandler.get_allowed_tools_for_server("srv", auth) == []
 
-    async def test_agent_group_fault_denies_rather_than_shedding_the_agents_own_allowlist(
-        self, rust_auth_stores: RustAuthStores
-    ):
+    async def test_agent_group_fault_denies_rather_than_shedding_the_agents_own_allowlist(self):
         auth = _key_auth_reaching("srv", agent_id="agent-1")
         agent = MagicMock(access_group_ids=["g"])
         with (
-            _entitlement_fault_globals(self._agent_prisma_with_own_tools(rust_auth_stores, ["read"])),
+            _entitlement_fault_globals(self._agent_prisma_with_own_tools(["read"])),
             patch(
                 "litellm.proxy.common_utils.registry_read_through.get_agent_with_read_through",
                 AsyncMock(return_value=agent),
@@ -11688,18 +11674,21 @@ class TestAccessGroupToolOwnershipAndFaults:
         assert sorted(capped) == ["read"]
 
     @staticmethod
-    def _agent_prisma_with_own_tools(stores: RustAuthStores, tools: Sequence[str]) -> MagicMock:
-        stores.object_permission.reader["op-agent"] = LiteLLM_ObjectPermissionTable(
-            object_permission_id="op-agent", mcp_servers=["srv"], mcp_tool_permissions={"srv": tools}
+    def _agent_prisma_with_own_tools(tools: Sequence[str]) -> MagicMock:
+        prisma_client = _agent_prisma(object_permission_id="op-agent")
+        prisma_client.db.litellm_objectpermissiontable.find_unique = AsyncMock(
+            return_value=LiteLLM_ObjectPermissionTable(
+                object_permission_id="op-agent", mcp_servers=["srv"], mcp_tool_permissions={"srv": tools}
+            )
         )
-        return _agent_prisma(object_permission_id="op-agent")
+        return prisma_client
 
-    async def test_agent_group_ceiling_caps_the_agents_own_tools(self, rust_auth_stores: RustAuthStores):
+    async def test_agent_group_ceiling_caps_the_agents_own_tools(self):
         auth = _key_auth_reaching("srv", agent_id="agent-1")
         groups = [_access_group("g", ["srv"], {"srv": ["read"]})]
         agent = MagicMock(access_group_ids=["g"])
         with (
-            _entitlement_fault_globals(self._agent_prisma_with_own_tools(rust_auth_stores, ["read", "write"])),
+            _entitlement_fault_globals(self._agent_prisma_with_own_tools(["read", "write"])),
             patch(
                 "litellm.proxy.common_utils.registry_read_through.get_agent_with_read_through",
                 AsyncMock(return_value=agent),
@@ -11708,12 +11697,12 @@ class TestAccessGroupToolOwnershipAndFaults:
         ):
             assert await MCPRequestHandler.get_allowed_tools_for_server("srv", auth) == ["read"]
 
-    async def test_agent_group_tools_outside_the_agents_own_grant_are_denied(self, rust_auth_stores: RustAuthStores):
+    async def test_agent_group_tools_outside_the_agents_own_grant_are_denied(self):
         auth = _key_auth_reaching("srv", agent_id="agent-1")
         groups = [_access_group("g", ["srv"], {"srv": ["write"]})]
         agent = MagicMock(access_group_ids=["g"])
         with (
-            _entitlement_fault_globals(self._agent_prisma_with_own_tools(rust_auth_stores, ["read"])),
+            _entitlement_fault_globals(self._agent_prisma_with_own_tools(["read"])),
             patch(
                 "litellm.proxy.common_utils.registry_read_through.get_agent_with_read_through",
                 AsyncMock(return_value=agent),
@@ -11755,6 +11744,9 @@ class _EmptyTables:
     ``reload_admitted_user`` reads, and every other table (keys, MCP servers, config) empty, so the
     real ``_reload_admitted_key`` fails closed, since a session credential has no key row."""
 
+    def __init__(self, live_user: LiteLLM_UserTable) -> None:
+        self.litellm_usertable = SimpleNamespace(find_unique=AsyncMock(return_value=live_user))
+
     def __getattr__(self, table: str) -> SimpleNamespace:
         empty: Final = SimpleNamespace(
             find_unique=AsyncMock(return_value=None),
@@ -11766,26 +11758,22 @@ class _EmptyTables:
         return empty
 
 
-def _session_credential_storage(stores: RustAuthStores, live_user: LiteLLM_UserTable) -> SimpleNamespace:
-    stores.user.rows[live_user.user_id] = live_user.model_dump()
-    tables: Final = _EmptyTables()
+def _session_credential_storage(live_user: LiteLLM_UserTable) -> SimpleNamespace:
+    tables: Final = _EmptyTables(live_user)
     return SimpleNamespace(db=tables, writer_db=tables)
 
 
 @pytest.mark.asyncio
-async def test_catalog_refresh_reloads_session_credential_through_its_user_and_keeps_token_grants(
-    monkeypatch, rust_auth_stores: RustAuthStores
-):
+async def test_catalog_refresh_reloads_session_credential_through_its_user_and_keeps_token_grants(monkeypatch):
     """A ``/token``-minted or ``lite login`` credential has no key row: the catalog refresh must read the live
     user policy, never the key table, and keep the team, routes and models sealed in the token."""
     from litellm.proxy import proxy_server
 
     database = _session_credential_storage(
-        rust_auth_stores,
-        LiteLLM_UserTable(user_id="session-user", organization_id="live-org", user_role="internal_user", teams=[]),
+        LiteLLM_UserTable(user_id="session-user", organization_id="live-org", user_role="internal_user", teams=[])
     )
     monkeypatch.setattr(proxy_server, "prisma_client", database)
-    monkeypatch.setattr(proxy_server, "user_api_key_cache", UserApiKeyCache())
+    monkeypatch.setattr(proxy_server, "user_api_key_cache", DualCache())
     caller = UserAPIKeyAuth(
         api_key="session-token-hash",
         user_id="session-user",
@@ -11798,7 +11786,7 @@ async def test_catalog_refresh_reloads_session_credential_through_its_user_and_k
     )
     caller.via_virtual_key = True
     refreshed = await MCPRequestHandler.refresh_catalog_authority(caller)
-    assert rust_auth_stores.user.sign_ins
+    assert database.writer_db.litellm_usertable.find_unique.await_count >= 1
     database.writer_db.litellm_verificationtoken.find_unique.assert_not_awaited()
     assert (refreshed.object_permission, refreshed.object_permission_id) == (None, None)
     assert (refreshed.user_role, refreshed.org_id) == ("internal_user", "live-org")
@@ -11813,9 +11801,7 @@ async def test_catalog_refresh_reloads_session_credential_through_its_user_and_k
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scope", ["litellm:mcp litellm:llm", "litellm:mcp", None])
-async def test_token_minted_credential_lists_tools_for_every_scope_shape(
-    monkeypatch, rust_auth_stores: RustAuthStores, scope
-):
+async def test_token_minted_credential_lists_tools_for_every_scope_shape(monkeypatch, scope):
     """``tools/list`` with the credential ``/token`` mints (a session token the shared auth marks
     ``via_virtual_key`` at the key-cache boundary) returns the tool list instead of the JSON-RPC
     credential error, for the combined, MCP-only and unscoped ID-JAG shapes."""
@@ -11848,9 +11834,9 @@ async def test_token_minted_credential_lists_tools_for_every_scope_shape(
         url="https://upstream.example.com/mcp",
         transport=MCPTransport.http,
     )
-    database = _session_credential_storage(rust_auth_stores, user)
+    database = _session_credential_storage(user)
     monkeypatch.setattr(proxy_server, "prisma_client", database)
-    monkeypatch.setattr(proxy_server, "user_api_key_cache", UserApiKeyCache())
+    monkeypatch.setattr(proxy_server, "user_api_key_cache", DualCache())
     tool = Tool(name="eng_server-list_repos", description="list repos", inputSchema={"type": "object"})
     with (
         patch.object(operations, "_get_allowed_mcp_servers", AsyncMock(return_value=[server])),
@@ -11862,7 +11848,7 @@ async def test_token_minted_credential_lists_tools_for_every_scope_shape(
     ):
         result = await GatewayOperations().execute(ListToolsRequest(), prepare_context(user_api_key_auth=credential))
     assert [listed.name for listed in result.tools] == ["eng_server-list_repos"]
-    assert rust_auth_stores.user.sign_ins
+    assert database.writer_db.litellm_usertable.find_unique.await_count >= 1
     database.writer_db.litellm_verificationtoken.find_unique.assert_not_awaited()
     assert credential.team_id == "team-eng" and credential.allowed_routes == list(granted.allowed_routes or ())
 
@@ -12491,8 +12477,7 @@ async def test_personal_key_team_mcp_rpm_limit_charges_granting_team(
     from litellm.proxy.auth import auth_checks
     from litellm.proxy.hooks.parallel_request_limiter_v3 import (
         PROXY_MaxParallelRequestsHandler_v3,
-        _mcp_scope,
-        run_scoped,
+        RateLimitDescriptor,
     )
     from litellm.proxy.mcp_server.mcp_server_manager import global_mcp_server_manager
 
@@ -12515,11 +12500,9 @@ async def test_personal_key_team_mcp_rpm_limit_charges_granting_team(
     assert limits == {"team-b": {"srv-b": 3}}
 
     stamped: Final = personal_key_owner_teams.model_copy(update={"mcp_source_team_rpm_limits": limits})
+    descriptors: list[RateLimitDescriptor] = []
     limiter: Final = PROXY_MaxParallelRequestsHandler_v3(internal_usage_cache=InternalUsageCache(DualCache()))
-    scoped: Final = await run_scoped(
-        limiter, stamped, {}, {"kind": "mcp", **_mcp_scope(stamped, server_b)}, {"kind": "build"}, lookups=False
-    )
-    descriptors: Final = [d for d in scoped.descriptors if d["key"] == "mcp_per_team"]
+    limiter._add_mcp_per_team_rate_limit_descriptor(stamped, server_b.name, descriptors)
     assert len(descriptors) == 1
     assert descriptors[0]["key"] == "mcp_per_team"
     assert descriptors[0]["value"] == f"team-b:{server_b.name}"

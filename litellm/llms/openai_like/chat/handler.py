@@ -47,15 +47,14 @@ async def make_call(
     data: str,
     model: str,
     messages: list,
-    logging_obj: LiteLLMLoggingObj,
+    logging_obj,
     streaming_decoder: CustomStreamingDecoder | None = None,
     fake_stream: bool = False,
-    timeout: float | httpx.Timeout | None = None,
 ):
     if client is None:
         client = litellm.module_level_aclient
 
-    response: Final = await client.post(api_base, headers=headers, data=data, stream=not fake_stream, timeout=timeout)
+    response: Final = await client.post(api_base, headers=headers, data=data, stream=not fake_stream)
 
     if streaming_decoder is not None:
         completion_stream = streaming_decoder.aiter_bytes(response.aiter_bytes(chunk_size=1024))
@@ -84,7 +83,7 @@ def make_sync_call(
     data: str,
     model: str,
     messages: list,
-    logging_obj: LiteLLMLoggingObj,
+    logging_obj,
     streaming_decoder: CustomStreamingDecoder | None = None,
     fake_stream: bool = False,
     timeout: float | httpx.Timeout | None = None,
@@ -119,7 +118,7 @@ def make_sync_call(
 
 
 class OpenAILikeChatHandler(OpenAILikeBase):
-    def __init__(self, **kwargs: object) -> None:
+    def __init__(self, **kwargs):
         super().__init__(**kwargs)
 
     async def acompletion_stream_function(
@@ -131,19 +130,18 @@ class OpenAILikeChatHandler(OpenAILikeBase):
         custom_prompt_dict: dict,
         model_response: ModelResponse,
         print_verbose: Callable,
-        encoding: object,
-        api_key: object,
+        encoding,
+        api_key,
         logging_obj: LiteLLMLoggingObj,
-        stream: object,
+        stream,
         data: dict,
-        optional_params: object = None,
-        litellm_params: object = None,
-        logger_fn: object = None,
+        optional_params=None,
+        litellm_params=None,
+        logger_fn=None,
         headers={},
         client: AsyncHTTPHandler | None = None,
         streaming_decoder: CustomStreamingDecoder | None = None,
         fake_stream: bool = False,
-        timeout: float | httpx.Timeout | None = None,
     ) -> CustomStreamWrapper:
         data["stream"] = True
         completion_stream: Final = await make_call(
@@ -155,7 +153,6 @@ class OpenAILikeChatHandler(OpenAILikeBase):
             messages=messages,
             logging_obj=logging_obj,
             streaming_decoder=streaming_decoder,
-            timeout=timeout,
         )
         streamwrapper: Final = CustomStreamWrapper(
             completion_stream=completion_stream,
@@ -176,15 +173,15 @@ class OpenAILikeChatHandler(OpenAILikeBase):
         custom_llm_provider: str,
         print_verbose: Callable,
         client: AsyncHTTPHandler | None,
-        encoding: object,
-        api_key: str | None,
-        logging_obj: LiteLLMLoggingObj,
-        stream: bool,
+        encoding,
+        api_key,
+        logging_obj,
+        stream,
         data: dict,
         base_model: str | None,
         optional_params: dict,
-        litellm_params: object = None,
-        logger_fn: object = None,
+        litellm_params=None,
+        logger_fn=None,
         headers={},
         timeout: float | httpx.Timeout | None = None,
         json_mode: bool = False,
@@ -203,8 +200,8 @@ class OpenAILikeChatHandler(OpenAILikeBase):
                 status_code=e.response.status_code,
                 message=e.response.text,
             )
-        except (litellm.Timeout, httpx.TimeoutException) as e:
-            raise OpenAILikeError(status_code=408, message=str(e))
+        except httpx.TimeoutException:
+            raise OpenAILikeError(status_code=408, message="Timeout error occurred.")
         except Exception as e:
             raise OpenAILikeError(status_code=500, message=str(e))
 
@@ -235,13 +232,13 @@ class OpenAILikeChatHandler(OpenAILikeBase):
         custom_prompt_dict: dict,
         model_response: ModelResponse,
         print_verbose: Callable,
-        encoding: object,
+        encoding,
         api_key: str | None,
         logging_obj: LiteLLMLoggingObj,
         optional_params: dict,
-        acompletion: object = None,
+        acompletion=None,
         litellm_params: dict = {},
-        logger_fn: object = None,
+        logger_fn=None,
         headers: dict | None = None,
         timeout: float | httpx.Timeout | None = None,
         client: HTTPHandler | AsyncHTTPHandler | None = None,
@@ -318,7 +315,6 @@ class OpenAILikeChatHandler(OpenAILikeBase):
                     custom_llm_provider=custom_llm_provider,
                     streaming_decoder=streaming_decoder,
                     fake_stream=fake_stream,
-                    timeout=timeout,
                 )
             else:
                 return self.acompletion_function(
@@ -369,7 +365,7 @@ class OpenAILikeChatHandler(OpenAILikeBase):
                 if client is None or not isinstance(client, HTTPHandler):
                     client = HTTPHandler(timeout=timeout)
                 try:
-                    response: Final = client.post(url=api_base, headers=headers, data=json.dumps(data), timeout=timeout)
+                    response: Final = client.post(url=api_base, headers=headers, data=json.dumps(data))
                     response.raise_for_status()
 
                 except httpx.HTTPStatusError as e:
@@ -377,8 +373,8 @@ class OpenAILikeChatHandler(OpenAILikeBase):
                         status_code=e.response.status_code,
                         message=e.response.text,
                     )
-                except litellm.Timeout as e:
-                    raise OpenAILikeError(status_code=408, message=str(e))
+                except httpx.TimeoutException:
+                    raise OpenAILikeError(status_code=408, message="Timeout error occurred.")
                 except Exception as e:
                     raise OpenAILikeError(status_code=500, message=str(e))
         return OpenAILikeChatConfig._transform_response(

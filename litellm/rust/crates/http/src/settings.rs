@@ -3,8 +3,10 @@ use std::{
     time::Duration,
 };
 
-use litellm_env::{Layer, Lookup, merge};
-use litellm_python_compat::flags::str_to_bool;
+use litellm_core_utils::{
+    serde_compat::parse_str_bool,
+    settings::{Layer, Lookup, merge},
+};
 
 use crate::proxy::EnvironmentProxies;
 
@@ -17,7 +19,7 @@ pub enum SslVerify {
 
 impl SslVerify {
     pub fn parse(value: &str) -> Self {
-        match str_to_bool(value) {
+        match parse_str_bool(value) {
             Some(true) => Self::Enabled,
             Some(false) => Self::Disabled,
             _ => Self::CaBundle(PathBuf::from(value)),

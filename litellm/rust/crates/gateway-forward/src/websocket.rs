@@ -11,12 +11,12 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::{NotForwarded, connections::Connections, rewrite};
+use crate::{Rejection, connections::Connections, rewrite};
 
 pub(crate) fn take_handshake(
     connections: &Connections,
     request: &mut Request,
-) -> Result<Option<OnUpgrade>, NotForwarded> {
+) -> Result<Option<OnUpgrade>, Rejection> {
     if request.method() != Method::GET
         || request.version() != Version::HTTP_11
         || !rewrite::is_websocket_handshake(request.headers())
@@ -24,7 +24,7 @@ pub(crate) fn take_handshake(
         return Ok(None);
     }
     if connections.is_draining() {
-        return Err(NotForwarded::ShuttingDown);
+        return Err(Rejection::ShuttingDown);
     }
     Ok(Some(hyper::upgrade::on(request)))
 }
@@ -33,15 +33,15 @@ pub(crate) async fn switch(
     connections: &Connections,
     downstream: OnUpgrade,
     mut response: Response<Incoming>,
-) -> Result<Response, NotForwarded> {
+) -> Result<Response, Rejection> {
     if !rewrite::is_websocket_handshake(response.headers()) {
-        return Err(NotForwarded::UnrequestedUpgrade);
+        return Err(Rejection::UnrequestedUpgrade);
     }
     let upstream = connections
         .until_closed(hyper::upgrade::on(&mut response))
         .await
-        .ok_or(NotForwarded::ShuttingDown)?
-        .map_err(NotForwarded::UpgradeFailed)?;
+        .ok_or(Rejection::ShuttingDown)?
+        .map_err(Rejection::UpgradeFailed)?;
     connections.spawn(async move {
         match downstream.await {
             Ok(downstream) => relay(downstream, upstream).await,

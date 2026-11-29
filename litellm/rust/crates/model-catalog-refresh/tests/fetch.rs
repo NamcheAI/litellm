@@ -11,7 +11,7 @@ use litellm_auth_gcp::{GcpAuthFuture, GcpTokenSource};
 use litellm_auth_types::{Error, ErrorDetail};
 use litellm_http::Client;
 use litellm_model_catalog_refresh::{
-    Access, Failed, Fetched, GcsAccess, RemoteSource, RetryPolicy, S3Access, Source,
+    Failed, Fetched, GcsAccess, RetryPolicy, S3Access, Start, fetch,
 };
 use litellm_secret_value::SecretValue;
 use rstest::rstest;
@@ -142,19 +142,16 @@ fn keys() -> Credentials {
     )
 }
 
-fn environment() -> Access {
-    Access {
-        s3: S3Access::Environment { region: None },
-        gcs: GcsAccess::Environment,
-    }
-}
-
-fn remote(url: &str, access: Access, policy: RetryPolicy) -> RemoteSource {
-    RemoteSource::new(url, Client::for_test(), access, policy)
-}
-
-async fn fetched(url: &str, policy: RetryPolicy) -> Result<Fetched, Failed> {
-    remote(url, environment(), policy).fetch().await
+async fn fetched(url: &str, policy: RetryPolicy, start: Start) -> Result<Fetched, Failed> {
+    fetch(
+        &Client::for_test(),
+        &S3Access::Environment { region: None },
+        &GcsAccess::Environment,
+        url,
+        policy,
+        start,
+    )
+    .await
 }
 
 #[rstest]
@@ -173,7 +170,7 @@ async fn a_200_returns_the_body_and_its_etags(
 ) {
     let upstream = Upstream::serve(vec![Answer::Raw(response)]);
     assert_eq!(
-        fetched(&upstream.url(), POLICY).await,
+        fetched(&upstream.url(), POLICY, Start::Fresh).await,
         Ok(Fetched {
             body: b"{}".to_vec(),
             etag: etag.map(str::to_owned),
@@ -188,15 +185,14 @@ async fn a_fetch_runs_as_a_task_on_a_multi_thread_runtime() {
     let upstream = Upstream::serve(vec![Answer::Raw(OK)]);
     let url = upstream.url();
     let fetched = tokio::spawn(async move {
-        remote(
+        fetch(
+            &Client::for_test(),
+            &S3Access::Environment { region: None },
+            &GcsAccess::Environment,
             &url,
-            Access {
-                s3: S3Access::Environment { region: None },
-                gcs: GcsAccess::Environment,
-            },
             POLICY,
+            Start::Fresh,
         )
-        .fetch()
         .await
     })
     .await
@@ -214,7 +210,7 @@ async fn a_redirect_is_not_followed_and_its_body_is_the_document() {
         Answer::Raw(OK),
     ]);
     assert_eq!(
-        fetched(&upstream.url(), POLICY).await,
+        fetched(&upstream.url(), POLICY, Start::Fresh).await,
         Ok(Fetched {
             body: b"{\"a\":1}".to_vec(),
             etag: None,
@@ -232,9 +228,12 @@ async fn a_retry_after_shorter_than_the_backoff_is_honored() {
         max_delay: Duration::from_secs(10),
         ..POLICY
     };
-    let fetched = tokio::time::timeout(Duration::from_secs(2), fetched(&upstream.url(), policy))
-        .await
-        .expect("Retry-After: 0 replaces the 10s backoff");
+    let fetched = tokio::time::timeout(
+        Duration::from_secs(2),
+        fetched(&upstream.url(), policy, Start::Fresh),
+    )
+    .await
+    .expect("Retry-After: 0 replaces the 10s backoff");
     assert!(fetched.is_ok(), "{fetched:?}");
     assert_eq!(upstream.heads().len(), 2);
 }
@@ -245,7 +244,7 @@ async fn retryable_failures_stop_at_the_attempt_limit() {
     let upstream = Upstream::serve(vec![Answer::Raw(UNAVAILABLE)]);
     let url = upstream.url();
     assert_eq!(
-        fetched(&url, POLICY).await,
+        fetched(&url, POLICY, Start::Fresh).await,
         Err(Failed {
             reason: format!("HTTP 503 from {url} (after 3 attempts)"),
             retryable: true,
@@ -261,7 +260,7 @@ async fn a_404_fails_on_the_first_attempt() {
     let upstream = Upstream::serve(vec![Answer::Raw(NOT_FOUND)]);
     let url = upstream.url();
     assert_eq!(
-        fetched(&url, POLICY).await,
+        fetched(&url, POLICY, Start::Fresh).await,
         Err(Failed {
             reason: format!("HTTP 404 from {url}"),
             retryable: false,
@@ -281,7 +280,7 @@ async fn a_stalled_response_times_out_and_is_retried() {
         timeout: Duration::from_millis(100),
         ..POLICY
     };
-    let failed = fetched(&url, policy).await.unwrap_err();
+    let failed = fetched(&url, policy, Start::Fresh).await.unwrap_err();
     assert!(
         failed
             .reason
@@ -304,9 +303,7 @@ async fn a_resumed_fetch_makes_only_the_attempts_left() {
         retryable: true,
         retry_after: Some(Duration::ZERO),
     };
-    let failed = remote(&url, environment(), POLICY)
-        .resuming(first)
-        .fetch()
+    let failed = fetched(&url, POLICY, Start::After(first))
         .await
         .unwrap_err();
     assert_eq!(
@@ -330,10 +327,7 @@ async fn a_resumed_fetch_with_no_attempts_left_returns_the_failure_it_resumed() 
         ..POLICY
     };
     assert_eq!(
-        remote(&upstream.url(), environment(), policy)
-            .resuming(first.clone())
-            .fetch()
-            .await,
+        fetched(&upstream.url(), policy, Start::After(first.clone())).await,
         Err(first)
     );
     assert!(upstream.heads().is_empty());
@@ -345,7 +339,7 @@ async fn a_failure_reason_drops_url_credentials() {
     let upstream = Upstream::serve(vec![Answer::Raw(NOT_FOUND)]);
     let address = upstream.base.trim_start_matches("http://");
     let url = format!("http://user:hunter2@{address}/cost.json?X-Amz-Signature=sig-secret#frag");
-    let failed = fetched(&url, POLICY).await.unwrap_err();
+    let failed = fetched(&url, POLICY, Start::Fresh).await.unwrap_err();
     assert_eq!(failed.reason, format!("HTTP 404 from {}", upstream.url()));
 }
 
@@ -355,7 +349,7 @@ async fn a_failure_reason_drops_url_credentials() {
 #[case::s3_without_a_key("s3://prices")]
 #[tokio::test]
 async fn an_unfetchable_url_fails_without_a_request(#[case] url: &str) {
-    let failed = fetched(url, POLICY).await.unwrap_err();
+    let failed = fetched(url, POLICY, Start::Fresh).await.unwrap_err();
     assert!(
         failed
             .reason
@@ -383,15 +377,14 @@ async fn fetched_from_s3(
     upstream: &Upstream,
     credentials: impl ProvideCredentials + 'static,
 ) -> Result<Fetched, Failed> {
-    remote(
+    fetch(
+        &Client::for_test(),
+        &s3(upstream, credentials),
+        &GcsAccess::Environment,
         url,
-        Access {
-            s3: s3(upstream, credentials),
-            gcs: GcsAccess::Environment,
-        },
         POLICY,
+        Start::Fresh,
     )
-    .fetch()
     .await
 }
 
@@ -430,15 +423,14 @@ async fn an_s3_body_that_stalls_after_the_headers_times_out() {
     };
     let failed = tokio::time::timeout(
         Duration::from_secs(2),
-        remote(
+        fetch(
+            &Client::for_test(),
+            &s3(&upstream, keys()),
+            &GcsAccess::Environment,
             url,
-            Access {
-                s3: s3(&upstream, keys()),
-                gcs: GcsAccess::Environment,
-            },
             policy,
-        )
-        .fetch(),
+            Start::Fresh,
+        ),
     )
     .await
     .expect("the attempt timeout bounds the body read")
@@ -468,15 +460,14 @@ async fn a_body_that_keeps_arriving_finishes_after_the_timeout(
         ..POLICY
     };
     assert_eq!(
-        remote(
+        fetch(
+            &Client::for_test(),
+            &access,
+            &GcsAccess::Environment,
             &url,
-            Access {
-                s3: access,
-                gcs: GcsAccess::Environment,
-            },
             policy,
+            Start::Fresh
         )
-        .fetch()
         .await,
         Ok(Fetched {
             body: SLOW_BODY.to_vec(),
@@ -559,18 +550,17 @@ async fn fetched_from_gcs(
     upstream: &Upstream,
     token: impl GcpTokenSource + 'static,
 ) -> Result<Fetched, Failed> {
-    remote(
-        url,
-        Access {
-            s3: S3Access::Environment { region: None },
-            gcs: GcsAccess::Config {
-                endpoint: format!("{}/", upstream.base),
-                token_source: Arc::new(token),
-            },
+    fetch(
+        &Client::for_test(),
+        &S3Access::Environment { region: None },
+        &GcsAccess::Config {
+            endpoint: format!("{}/", upstream.base),
+            token_source: Arc::new(token),
         },
+        url,
         POLICY,
+        Start::Fresh,
     )
-    .fetch()
     .await
 }
 
@@ -707,18 +697,17 @@ async fn a_gcs_token_that_never_arrives_fails_within_the_attempt_timeout() {
     };
     let failed = tokio::time::timeout(
         once.timeout * 2,
-        remote(
-            url,
-            Access {
-                s3: S3Access::Environment { region: None },
-                gcs: GcsAccess::Config {
-                    endpoint: format!("{}/", upstream.base),
-                    token_source: Arc::new(StalledToken),
-                },
+        fetch(
+            &Client::for_test(),
+            &S3Access::Environment { region: None },
+            &GcsAccess::Config {
+                endpoint: format!("{}/", upstream.base),
+                token_source: Arc::new(StalledToken),
             },
+            url,
             once,
-        )
-        .fetch(),
+            Start::Fresh,
+        ),
     )
     .await
     .expect("the token wait outlived the attempt timeout")
@@ -759,18 +748,17 @@ async fn a_gcs_attempt_spends_one_timeout_across_the_token_and_the_request() {
         ..POLICY
     };
     let started = std::time::Instant::now();
-    let failed = remote(
-        "gs://prices/cost.json",
-        Access {
-            s3: S3Access::Environment { region: None },
-            gcs: GcsAccess::Config {
-                endpoint: format!("{}/", upstream.base),
-                token_source: Arc::new(SlowToken(once.timeout / 2)),
-            },
+    let failed = fetch(
+        &Client::for_test(),
+        &S3Access::Environment { region: None },
+        &GcsAccess::Config {
+            endpoint: format!("{}/", upstream.base),
+            token_source: Arc::new(SlowToken(once.timeout / 2)),
         },
+        "gs://prices/cost.json",
         once,
+        Start::Fresh,
     )
-    .fetch()
     .await
     .unwrap_err();
     assert!(failed.retryable, "{}", failed.reason);
@@ -795,7 +783,7 @@ async fn a_body_over_100_mib_fails_without_a_retry(#[case] answer: Answer, #[cas
     let upstream = Upstream::serve(vec![answer, Answer::Raw(OK)]);
     let failed = match s3 {
         true => fetched_from_s3("s3://prices/cost.json", &upstream, keys()).await,
-        false => fetched(&upstream.url(), POLICY).await,
+        false => fetched(&upstream.url(), POLICY, Start::Fresh).await,
     }
     .unwrap_err();
     assert!(
@@ -819,6 +807,8 @@ async fn a_body_of_exactly_100_mib_is_fetched() {
         )
         .into_boxed_str(),
     ))]);
-    let fetched = fetched(&upstream.url(), POLICY).await.unwrap();
+    let fetched = fetched(&upstream.url(), POLICY, Start::Fresh)
+        .await
+        .unwrap();
     assert_eq!(fetched.body.len(), 100 * 1024 * 1024);
 }

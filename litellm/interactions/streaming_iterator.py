@@ -23,7 +23,6 @@ from litellm.litellm_core_utils.llm_response_utils.get_api_base import get_api_b
 from litellm.litellm_core_utils.thread_pool_executor import executor
 from litellm.llms.base_llm.interactions.transformation import BaseInteractionsAPIConfig
 from litellm.llms.custom_httpx.sse_lines import aiter_sse_lines, iter_sse_lines
-from litellm.responses.streaming_iterator import spawn_logging_task
 from litellm.types.interactions import (
     InteractionsAPIStreamingResponse,
 )
@@ -32,7 +31,6 @@ from litellm.utils import CustomStreamWrapper
 _INTERACTIONS_STREAMING_CHUNK_ADAPTER: Final = TypeAdapter(
     object, config=ConfigDict(strict=True, hide_input_in_errors=True)
 )
-_OPAQUE_LITELLM_PARAMS: Final = TypeAdapter(object)
 
 
 class _SupportsGet(Protocol):
@@ -70,9 +68,7 @@ class BaseInteractionsAPIStreamingIterator:
         # set hidden params for response headers
         _api_base: Final = get_api_base(
             model=model or "",
-            optional_params=_OPAQUE_LITELLM_PARAMS.validate_python(
-                self.logging_obj.model_call_details.get("litellm_params", {})
-            ),
+            optional_params=self.logging_obj.model_call_details.get("litellm_params", {}),
         )
         _model_info: Final[object] = litellm_metadata.get("model_info", {}) if litellm_metadata else {}
         self._hidden_params = {
@@ -189,16 +185,14 @@ class InteractionsAPIStreamingIterator(BaseInteractionsAPIStreamingIterator):
 
         logging_response: Final = copy.deepcopy(self.completed_response)
 
-        spawn_logging_task(
-            asyncio.get_running_loop(),
+        asyncio.create_task(
             self.logging_obj.dispatch_success_handlers(
                 logging_response,
                 start_time=self.start_time,
                 end_time=datetime.now(),
                 cache_hit=None,
                 prefer_async_handlers=True,
-            ),
-            task_name="Interactions API stream success logging",
+            )
         )
 
 

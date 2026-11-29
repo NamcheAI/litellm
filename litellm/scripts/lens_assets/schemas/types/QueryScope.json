@@ -1,45 +1,45 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "QueryScope",
   "oneOf": [
     {
-      "title": "AllQueryScope",
-      "type": "object",
+      "additionalProperties": false,
       "properties": {
         "kind": {
-          "type": "string",
-          "const": "all"
+          "const": "all",
+          "type": "string"
         }
       },
       "required": [
         "kind"
       ],
-      "additionalProperties": false
+      "title": "AllQueryScope",
+      "type": "object"
     },
     {
-      "title": "OwnedQueryScope",
-      "type": "object",
+      "additionalProperties": false,
       "properties": {
-        "user_id": {
+        "kind": {
+          "const": "owned",
           "type": "string"
         },
         "team_ids": {
-          "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
-        "kind": {
-          "type": "string",
-          "const": "owned"
+        "user_id": {
+          "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "kind",
         "user_id",
         "team_ids"
-      ]
+      ],
+      "title": "OwnedQueryScope",
+      "type": "object"
     }
-  ]
+  ],
+  "title": "QueryScope"
 }

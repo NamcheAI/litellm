@@ -3,7 +3,7 @@ Build the litellm_content_retrieve tool definition for the LLM.
 """
 
 
-def build_retrieval_tool(available_keys: list[str]) -> dict[str, object]:
+def build_retrieval_tool(available_keys: list[str]) -> dict:
     """
     Return an OpenAI-format tool definition that lets the model
     retrieve the full content of a compressed message.

@@ -2,7 +2,6 @@
 Common utilities for Volcengine LLM provider
 """
 
-from collections.abc import Mapping
 from typing import Final
 
 import httpx
@@ -37,7 +36,7 @@ def get_volcengine_base_url(api_base: str | None = None) -> str:
     return "https://ark.cn-beijing.volces.com"
 
 
-def get_volcengine_headers(api_key: str, extra_headers: Mapping[str, object] | None = None) -> dict[str, object]:
+def get_volcengine_headers(api_key: str, extra_headers: dict | None = None) -> dict:
     """
     Get headers for Volcengine API calls.
 
@@ -48,7 +47,7 @@ def get_volcengine_headers(api_key: str, extra_headers: Mapping[str, object] | N
     Returns:
         Dictionary of headers
     """
-    headers: Final[dict[str, object]] = {
+    headers: Final = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {api_key}",
     }

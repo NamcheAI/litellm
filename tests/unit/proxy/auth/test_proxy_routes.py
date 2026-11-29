@@ -8,7 +8,6 @@ import io
 
 import asyncio
 import logging
-from typing import Final
 
 import pytest
 from fastapi import Request
@@ -39,11 +38,11 @@ def test_routes_on_litellm_proxy():
     # missing-route regressions.
     import importlib
 
-    from litellm.proxy._lazy_features import LAZY_FEATURES, loaded_lazy_modules
+    from litellm.proxy._lazy_features import LAZY_FEATURES
 
-    already_loaded: Final = loaded_lazy_modules(app)
+    registered_paths = [getattr(r, "path", "") for r in app.routes]
     for feat in LAZY_FEATURES:
-        if feat.module_path in already_loaded:
+        if any(rp.startswith(p) for p in feat.path_prefixes for rp in registered_paths):
             continue
         try:
             module = importlib.import_module(feat.module_path)

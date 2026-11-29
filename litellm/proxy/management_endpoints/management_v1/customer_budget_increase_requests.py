@@ -56,7 +56,7 @@ Caller: TypeAlias = Annotated[UserAPIKeyAuth, Depends(user_api_key_auth)]
 Admin: TypeAlias = Annotated[str, Depends(customer_actor)]
 Cache: TypeAlias = Annotated[UserApiKeyCache, Depends(get_user_api_key_cache)]
 
-T = TypeVar("T")
+T: Final = TypeVar("T")
 _REQUEST: Final = TypeAdapter(BudgetIncreaseRequest)
 _REQUESTS: Final = TypeAdapter(tuple[BudgetIncreaseRequest, ...])
 
@@ -195,10 +195,8 @@ async def _claim(
 
 async def _approve(store: CustomerHierarchyStore, request_id: str, actor: str) -> BudgetIncreaseRequest:
     approved: Final = await _claim(store, request_id, actor, "approved", None)
-    await store.lock_member(approved.customer_member_id)
     member: Final = resolve(await store.get_member(approved.customer_member_id))
-    preserved: Final = resolve(await store.preserve_member_custom_budget(member, actor))
-    resolve(await store.update_member(approved.customer_member_id, _grant(preserved, approved, store.now), actor))
+    resolve(await store.update_member(approved.customer_member_id, _grant(member, approved, store.now), actor))
     return approved
 
 

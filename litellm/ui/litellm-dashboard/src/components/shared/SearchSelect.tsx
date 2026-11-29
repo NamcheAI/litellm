@@ -37,8 +37,6 @@ interface SearchSelectProps {
   inputId?: string;
   allowClear?: boolean;
   customValue?: CustomValue;
-  inputValue?: string;
-  onInputChange?: (typed: string) => void;
   reservedValues?: readonly string[];
   "aria-label"?: string;
   id?: string;
@@ -66,8 +64,6 @@ export function SearchSelect({
   inputId,
   allowClear = true,
   customValue,
-  inputValue,
-  onInputChange,
   reservedValues = [],
   "aria-label": ariaLabel,
   id,
@@ -88,18 +84,11 @@ export function SearchSelect({
     <Combobox
       items={items}
       value={selected}
-      inputValue={inputValue}
-      onValueChange={(item: SearchSelectOption | null, details) => {
-        if (onInputChange && details.reason === "escape-key") return;
-        onValueChange(item?.value ?? null);
-      }}
+      onValueChange={(item: SearchSelectOption | null) => onValueChange(item?.value ?? null)}
       isItemEqualToValue={(a: SearchSelectOption, b: SearchSelectOption) => a.value === b.value}
       itemToStringLabel={(item: SearchSelectOption) => item.label}
       filter={matchesQuery}
-      onInputValueChange={(text, details) => {
-        setQuery(text);
-        if (details.reason === "input-change") onInputChange?.(text);
-      }}
+      onInputValueChange={setQuery}
       disabled={disabled}
     >
       <ComboboxInput

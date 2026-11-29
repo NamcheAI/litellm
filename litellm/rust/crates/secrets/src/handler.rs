@@ -1,6 +1,6 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
-use litellm_env::Lookup;
+use litellm_core_utils::settings::Lookup;
 
 use crate::{Error, KeyManagementSettings, KeyManagementSystem, Secret};
 

@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { Trash2 } from "lucide-react";
 import { fetchClient } from "@/lib/http/api";
 import { extractProxyErrorMessage } from "@/lib/http/client";
@@ -10,9 +11,17 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import DeleteResourceModal from "@/components/common_components/DeleteResourceModal";
-import { customerEntityId, type CustomerHierarchyEntity, type Organization } from "./customerHierarchyForms";
+import {
+  buildCustomerHierarchyPatch,
+  customerEntityId,
+  customerHierarchyFields,
+  CUSTOMER_HIERARCHY_FORM_ERRORS,
+  type CustomerHierarchyEntity,
+  type CustomerHierarchyFields,
+  type CustomerHierarchyPatch,
+  type Organization,
+} from "./customerHierarchyForms";
 
-import { useCustomerHierarchyForm } from "./useCustomerHierarchyForm";
 import CustomerHierarchyBudgetFields from "./CustomerHierarchyBudgetFields";
 
 interface Props {
@@ -21,6 +30,28 @@ interface Props {
   onSaved: () => void;
   onDeleted: () => void;
 }
+
+const saveEntity = async (id: string, patch: CustomerHierarchyPatch): Promise<void> => {
+  switch (patch.kind) {
+    case "organization":
+      await fetchClient.PATCH("/management/v1/customer_organizations/{customer_org_id}", {
+        params: { path: { customer_org_id: id } },
+        body: patch.body,
+      });
+      return;
+    case "team":
+      await fetchClient.PATCH("/management/v1/customer_teams/{customer_team_id}", {
+        params: { path: { customer_team_id: id } },
+        body: patch.body,
+      });
+      return;
+    case "member":
+      await fetchClient.PATCH("/management/v1/customer_members/{customer_member_id}", {
+        params: { path: { customer_member_id: id } },
+        body: patch.body,
+      });
+  }
+};
 
 const deleteEntity = async (entity: CustomerHierarchyEntity): Promise<void> => {
   const id = customerEntityId(entity);
@@ -57,12 +88,13 @@ const DELETE_MESSAGES = {
 function SettingsForm({ entity, organization, onSaved, onDeleted }: Props) {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const form = useCustomerHierarchyForm(entity, organization, onSaved);
-  const { fields, update, reset, dirty, error, save } = form;
-  const [deleting, setDeleting] = useState(false);
+  const initial = customerHierarchyFields(entity);
+  const [fields, setFields] = useState(initial);
+  const [pending, setPending] = useState<"save" | "delete" | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const pending = form.pending || deleting;
+  const dirty = JSON.stringify(fields) !== JSON.stringify(initial);
   const id = customerEntityId(entity);
   const kindLabel = t(KIND_LABELS[entity.kind]);
   const kind = kindLabel.toLocaleLowerCase();
@@ -71,8 +103,30 @@ function SettingsForm({ entity, organization, onSaved, onDeleted }: Props) {
     { label: t("customerPortal.hierarchy.alias"), value: entity.record.alias },
     { label: t("customerPortal.hierarchy.identifier"), value: id, code: true },
   ];
+  const update = <K extends keyof CustomerHierarchyFields>(key: K, value: CustomerHierarchyFields[K]) =>
+    setFields((current) => ({ ...current, [key]: value }));
+  const save = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const result = buildCustomerHierarchyPatch(entity, fields);
+    if (!result.ok) {
+      setError(t(CUSTOMER_HIERARCHY_FORM_ERRORS[result.error]));
+      return;
+    }
+    setPending("save");
+    setError(null);
+    try {
+      await saveEntity(id, result.patch);
+      toast.success(t("customerPortal.hierarchy.saved"));
+      onSaved();
+    } catch (cause) {
+      setError(extractProxyErrorMessage(cause));
+    } finally {
+      setPending(null);
+    }
+  };
+
   const remove = async () => {
-    setDeleting(true);
+    setPending("delete");
     setDeleteError(null);
     try {
       await deleteEntity(entity);
@@ -82,18 +136,21 @@ function SettingsForm({ entity, organization, onSaved, onDeleted }: Props) {
     } catch (cause) {
       setDeleteError(extractProxyErrorMessage(cause));
     } finally {
-      setDeleting(false);
+      setPending(null);
     }
   };
 
   return (
     <div className="w-full space-y-8">
       <form onSubmit={(event) => void save(event)} className="space-y-7">
-        <fieldset disabled={pending} className="space-y-7">
+        <fieldset disabled={pending !== null} className="space-y-7">
           <section className="space-y-4" aria-labelledby="hierarchy-general-title">
-            <h2 id="hierarchy-general-title" className="text-base font-medium">
-              {t("customerPortal.hierarchy.profileTitle")}
-            </h2>
+            <div>
+              <h2 id="hierarchy-general-title" className="text-base font-medium">
+                {t("customerPortal.hierarchy.profileTitle")}
+              </h2>
+              <p className="mt-1 text-sm text-muted-foreground">{t("customerPortal.hierarchy.profileHint")}</p>
+            </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="hierarchy-alias">{t("customerPortal.hierarchy.alias")}</Label>
@@ -116,6 +173,7 @@ function SettingsForm({ entity, organization, onSaved, onDeleted }: Props) {
             fields={fields}
             onChange={update}
             idPrefix="customer-hierarchy"
+            operation="edit"
           />
         </fieldset>
         {error && (
@@ -124,11 +182,19 @@ function SettingsForm({ entity, organization, onSaved, onDeleted }: Props) {
           </p>
         )}
         <div className="flex justify-end gap-2 border-t pt-4">
-          <Button type="button" variant="outline" disabled={pending || !dirty} onClick={reset}>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={pending !== null || !dirty}
+            onClick={() => {
+              setFields(initial);
+              setError(null);
+            }}
+          >
             {t("customerPortal.hierarchy.reset")}
           </Button>
-          <Button type="submit" disabled={pending || !dirty}>
-            {t(form.pending ? "customerPortal.hierarchy.saving" : "customerPortal.hierarchy.save")}
+          <Button type="submit" disabled={pending !== null || !dirty}>
+            {t(pending === "save" ? "customerPortal.hierarchy.saving" : "customerPortal.hierarchy.save")}
           </Button>
         </div>
       </form>
@@ -147,7 +213,7 @@ function SettingsForm({ entity, organization, onSaved, onDeleted }: Props) {
           type="button"
           variant="outline"
           className="text-destructive"
-          disabled={pending}
+          disabled={pending !== null}
           onClick={() => {
             setDeleteError(null);
             setDeleteOpen(true);
@@ -167,7 +233,7 @@ function SettingsForm({ entity, organization, onSaved, onDeleted }: Props) {
         requiredConfirmation={id}
         onCancel={() => setDeleteOpen(false)}
         onOk={() => void remove()}
-        confirmLoading={deleting}
+        confirmLoading={pending === "delete"}
         errorMessage={deleteError}
       />
     </div>

@@ -1,6 +1,5 @@
 "use client";
 
-import { availableRoleDisplayLabel } from "@/utils/roles";
 import {
   ColumnFiltersState,
   OnChangeFn,
@@ -120,10 +119,10 @@ export function UsersTable({
   const roleOptions = useMemo(
     () =>
       Object.entries(possibleUIRoles ?? {}).map(([role, config]) => ({
-        label: availableRoleDisplayLabel(role, config.ui_label),
+        label: config.ui_label || role,
         value: role,
       })),
-    [possibleUIRoles, t],
+    [possibleUIRoles],
   );
 
   const teamOptions = useMemo(
@@ -138,7 +137,7 @@ export function UsersTable({
   const formatFilterValue = (columnId: string, value: unknown): string => {
     const raw = String(value);
     if (columnId === "user_role") {
-      return availableRoleDisplayLabel(raw, possibleUIRoles?.[raw]?.ui_label);
+      return possibleUIRoles?.[raw]?.ui_label || raw;
     }
     if (columnId === "team") {
       return teams?.find((team) => team.team_id === raw)?.team_alias || raw;

@@ -1,9 +1,9 @@
 class SnowflakeBase:
     def validate_environment(
         self,
-        headers: dict[str, str],
+        headers: dict,
         JWT: str | None = None,
-    ) -> dict[str, str]:
+    ) -> dict:
         """
         Return headers to use for Snowflake completion request
 

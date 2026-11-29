@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 import litellm
 from litellm.integrations.prometheus import PrometheusLogger
 from litellm.proxy._types import LiteLLM_TeamTable, LitellmTableNames, LitellmUserRoles, Member, UserAPIKeyAuth
+from litellm.proxy.auth.auth_checks import jwt_key_mapping_cache_key
 from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
 from litellm.proxy.list_api.common import ManagementProblem
 from litellm.proxy.management_helpers.bulk_user_deletion import (
@@ -20,20 +21,13 @@ from litellm.proxy.management_helpers.bulk_user_deletion import (
     bulk_remove_team_members,
     delete_users_from_current_teams,
 )
-from litellm.redis.stores.auth_cache import AuthObject
 from litellm.types.proxy.management_endpoints.internal_user_endpoints import BulkDeleteUserRequest
 from litellm.types.proxy.management_endpoints.team_endpoints import BulkTeamMemberDeleteRequest, TeamMemberRef
-from tests.unit.proxy.rust_auth_stores import JwtMapping, RustAuthStores, install_rust_auth_stores
 from tests.unit.redis.stores.spend_counters_double import FakeSpendCounters
 
 ADMIN: Final = UserAPIKeyAuth(user_id="admin", user_role=LitellmUserRoles.PROXY_ADMIN, api_key="sk-admin")
 INTERNAL: Final = UserAPIKeyAuth(user_id="someone", user_role=LitellmUserRoles.INTERNAL_USER)
 ORG_ADMIN: Final = UserAPIKeyAuth(user_id="org-admin", user_role=LitellmUserRoles.ORG_ADMIN)
-
-
-@pytest.fixture(autouse=True)
-def rust_auth_stores(monkeypatch: pytest.MonkeyPatch) -> RustAuthStores:
-    return install_rust_auth_stores(monkeypatch)
 
 
 class _UserRow(BaseModel):
@@ -128,6 +122,7 @@ class _Db:
         tokens: Sequence[Mapping[str, object]] = (),
         invitations: Sequence[Mapping[str, object]] = (),
         org_memberships: Sequence[Mapping[str, object]] = (),
+        jwt_mappings: Sequence[Mapping[str, object]] = (),
         after_user_read: Callable[[dict[str, _UserRow]], None] = lambda _: None,
     ) -> None:
         self.litellm_usertable = _UserTable(users, after_user_read)
@@ -137,6 +132,7 @@ class _Db:
         self.litellm_deletedverificationtoken = _Rows()
         self.litellm_invitationlink = _Rows(invitations)
         self.litellm_organizationmembership = _Rows(org_memberships)
+        self.litellm_jwtkeymapping = _Rows(jwt_mappings)
 
 
 class _Tx:
@@ -202,13 +198,14 @@ class _FakePrisma:
         tokens: Sequence[Mapping[str, object]] = (),
         invitations: Sequence[Mapping[str, object]] = (),
         org_memberships: Sequence[Mapping[str, object]] = (),
+        jwt_mappings: Sequence[Mapping[str, object]] = (),
         on_lock: Callable[[str], None] = lambda _: None,
         fail_locks: frozenset[str] = frozenset(),
         fail_commit: bool = False,
         on_user_lock: Callable[[_Db], None] = lambda _: None,
         after_user_read: Callable[[dict[str, _UserRow]], None] = lambda _: None,
     ) -> None:
-        self.db = _Db(users, teams, memberships, tokens, invitations, org_memberships, after_user_read)
+        self.db = _Db(users, teams, memberships, tokens, invitations, org_memberships, jwt_mappings, after_user_read)
         self._on_lock = on_lock
         self._on_user_lock = on_user_lock
         self._fail_locks = fail_locks
@@ -253,18 +250,18 @@ def _roster(prisma: _FakePrisma, team_id: str) -> list[str | None]:
 def _cache_with(*hashed_tokens: str) -> UserApiKeyCache:
     cache = UserApiKeyCache()
     for token in hashed_tokens:
-        cache.set_cache(key=AuthObject.virtual_key(token), value=UserAPIKeyAuth(token=token))
+        cache.set_cache(key=token, value=UserAPIKeyAuth(token=token))
     return cache
 
 
-def _jwt_mapping(token: str, claim_value: str, issuer: str = "") -> JwtMapping:
-    return JwtMapping(token=token, jwt_claim_name="sub", jwt_claim_value=claim_value, jwt_issuer=issuer)
+def _jwt_mapping(token: str, claim_value: str, issuer: str | None = None) -> Mapping[str, object]:
+    return {"token": token, "jwt_claim_name": "sub", "jwt_claim_value": claim_value, "jwt_issuer": issuer}
 
 
-def _cache_with_jwt_mapping_keys(*cache_keys: AuthObject) -> UserApiKeyCache:
+def _cache_with_jwt_mapping_keys(*cache_keys: str) -> UserApiKeyCache:
     cache = UserApiKeyCache()
     for key in cache_keys:
-        cache.set_cache(key=key, value={"cache_key": key.key})
+        cache.set_cache(key=key, value={"cache_key": key})
     return cache
 
 
@@ -495,7 +492,7 @@ async def test_user_delete_takes_the_user_off_a_team_a_push_added_them_to_and_le
         on_user_lock=push_commits_before_the_row_lock,
     )
     cache = UserApiKeyCache()
-    cache.set_cache(key=AuthObject.user("u1"), value={"user_id": "u1"})
+    cache.set_cache(key="u1", value={"user_id": "u1"})
 
     deleted = await delete_users_from_current_teams(
         prisma_client=prisma,  # pyright: ignore[reportArgumentType]  # fake stands in for PrismaClient
@@ -513,7 +510,7 @@ async def test_user_delete_takes_the_user_off_a_team_a_push_added_them_to_and_le
     assert prisma.db.litellm_invitationlink.rows == []
     assert prisma.db.litellm_organizationmembership.rows == []
     assert prisma.db.litellm_verificationtoken.rows == [{"token": "k1", "user_id": "u1"}]
-    assert cache.get_cache(key=AuthObject.user("u1")) is None
+    assert cache.get_cache(key="u1") is None
 
 
 @pytest.mark.asyncio
@@ -582,7 +579,7 @@ async def test_bulk_delete_rolls_back_every_team_and_user_when_one_team_rewrite_
     assert set(prisma.db.litellm_usertable.rows) == {"u1", "u2"}
     assert _roster(prisma, "a-good") == ["u1", "u2"] and _roster(prisma, "z-bad") == ["u1"]
     assert [t["token"] for t in prisma.db.litellm_verificationtoken.rows] == ["k1"]
-    assert cache.get_cache(key=AuthObject.virtual_key("k1")) is not None
+    assert cache.get_cache(key="k1") is not None
 
 
 @pytest.mark.asyncio
@@ -616,7 +613,7 @@ async def test_bulk_delete_rolls_back_every_user_row_and_reports_it_per_row_when
     assert set(prisma.db.litellm_usertable.rows) == {"u1", "u2"}
     assert [t["token"] for t in prisma.db.litellm_verificationtoken.rows] == ["k1"]
     assert prisma.db.litellm_deletedverificationtoken.rows == []
-    assert cache.get_cache(key=AuthObject.virtual_key("k1")) is not None
+    assert cache.get_cache(key="k1") is not None
 
 
 @pytest.mark.asyncio
@@ -631,14 +628,13 @@ async def test_bulk_delete_evicts_deleted_keys_and_users_from_the_auth_cache():
         ],
     )
     cache = _cache_with("team-key", "personal-key", "keep-key")
-    cache.set_cache(key=AuthObject.user("u1"), value={"user_id": "u1"})
+    cache.set_cache(key="u1", value={"user_id": "u1"})
 
     await _delete(prisma, ["u1"], cache=cache)
 
-    assert cache.get_cache(key=AuthObject.virtual_key("team-key")) is None
-    assert cache.get_cache(key=AuthObject.virtual_key("personal-key")) is None
-    assert cache.get_cache(key=AuthObject.user("u1")) is None
-    assert cache.get_cache(key=AuthObject.virtual_key("keep-key")) is not None
+    assert cache.get_cache(key="team-key") is None and cache.get_cache(key="personal-key") is None
+    assert cache.get_cache(key="u1") is None
+    assert cache.get_cache(key="keep-key") is not None
 
 
 class _TeamMembersGauge(PrometheusLogger):
@@ -676,11 +672,11 @@ async def test_team_members_gauge_keeps_the_team_alias_label_after_a_removal(tea
 
 
 @pytest.mark.asyncio
-async def test_bulk_delete_evicts_jwt_key_mappings_of_the_deleted_users_keys(rust_auth_stores: RustAuthStores):
+async def test_bulk_delete_evicts_jwt_key_mappings_of_the_deleted_users_keys():
     issuer: Final = "https://issuer.example"
-    doomed_global: Final = AuthObject.jwt_key_mapping("sub", "alice")
-    doomed_scoped: Final = AuthObject.jwt_key_mapping("sub", "alice", issuer)
-    kept: Final = AuthObject.jwt_key_mapping("sub", "bob")
+    doomed_global: Final = jwt_key_mapping_cache_key("sub", "alice")
+    doomed_scoped: Final = jwt_key_mapping_cache_key("sub", "alice", issuer)
+    kept: Final = jwt_key_mapping_cache_key("sub", "bob")
     prisma = _FakePrisma(
         users=[_user("u1", "t1"), _user("keep", "t1")],
         teams=[_team("t1", "u1", "keep")],
@@ -689,13 +685,11 @@ async def test_bulk_delete_evicts_jwt_key_mappings_of_the_deleted_users_keys(rus
             {"token": "personal-key", "user_id": "u1"},
             {"token": "keep-key", "user_id": "keep", "team_id": "t1"},
         ],
-    )
-    rust_auth_stores.jwt_key_mapping.mappings.extend(
-        [
+        jwt_mappings=[
             _jwt_mapping("personal-key", "alice"),
             _jwt_mapping("team-key", "alice", issuer=issuer),
             _jwt_mapping("keep-key", "bob"),
-        ]
+        ],
     )
     cache = _cache_with_jwt_mapping_keys(doomed_global, doomed_scoped, kept)
 
@@ -895,15 +889,15 @@ async def test_bulk_member_delete_evicts_the_removed_team_keys_from_the_auth_cac
 
     await _remove(prisma, "t1", [{"user_id": "u1"}], cache=cache)
 
-    assert cache.get_cache(key=AuthObject.virtual_key("team-key")) is None
-    assert cache.get_cache(key=AuthObject.virtual_key("keep-key")) is not None
+    assert cache.get_cache(key="team-key") is None
+    assert cache.get_cache(key="keep-key") is not None
 
 
 @pytest.mark.asyncio
-async def test_bulk_member_delete_evicts_jwt_key_mappings_of_the_removed_team_keys(rust_auth_stores: RustAuthStores):
+async def test_bulk_member_delete_evicts_jwt_key_mappings_of_the_removed_team_keys():
     issuer: Final = "https://issuer.example"
-    doomed: Final = AuthObject.jwt_key_mapping("sub", "alice", issuer)
-    kept: Final = AuthObject.jwt_key_mapping("sub", "bob")
+    doomed: Final = jwt_key_mapping_cache_key("sub", "alice", issuer)
+    kept: Final = jwt_key_mapping_cache_key("sub", "bob")
     prisma = _FakePrisma(
         users=[_user("u1", "t1"), _user("keep", "t1")],
         teams=[_team("t1", "u1", "keep")],
@@ -911,9 +905,7 @@ async def test_bulk_member_delete_evicts_jwt_key_mappings_of_the_removed_team_ke
             {"token": "team-key", "user_id": "u1", "team_id": "t1"},
             {"token": "keep-key", "user_id": "keep", "team_id": "t1"},
         ],
-    )
-    rust_auth_stores.jwt_key_mapping.mappings.extend(
-        [_jwt_mapping("team-key", "alice", issuer=issuer), _jwt_mapping("keep-key", "bob")]
+        jwt_mappings=[_jwt_mapping("team-key", "alice", issuer=issuer), _jwt_mapping("keep-key", "bob")],
     )
     cache = _cache_with_jwt_mapping_keys(doomed, kept)
 
@@ -988,20 +980,6 @@ async def test_bulk_member_delete_rejects_unknown_team_and_unauthorized_callers(
     assert missing.value.problem.status == 404
     assert forbidden.value.problem.status == 403
     assert _roster(prisma, "t1") == ["u1"] and prisma.locks == []
-
-
-@pytest.mark.asyncio
-async def test_bulk_member_delete_answers_404_when_the_team_was_deleted_while_it_waited_on_the_team_lock():
-    def team_delete_commits_first(team_id: str) -> None:
-        del prisma.db.litellm_teamtable.rows[team_id]
-
-    prisma = _FakePrisma(users=[_user("u1", "t1")], teams=[_team("t1", "u1")], on_lock=team_delete_commits_first)
-
-    with pytest.raises(ManagementProblem) as missing:
-        await _remove(prisma, "t1", [{"user_id": "u1"}])
-
-    assert missing.value.problem.status == 404
-    assert prisma.db.litellm_usertable.rows["u1"].teams == ["t1"]
 
 
 @pytest.mark.asyncio

@@ -102,10 +102,9 @@ beforeEach(() => {
 });
 
 describe("OrganizationsPanel", () => {
-  it.each(["", "?org=org-from-url"])("keeps the heading while gating non-premium users at %s", (searchParams) => {
-    renderPanel({ premiumUser: false, searchParams });
+  it("gates non-premium users behind the enterprise notice", () => {
+    renderPanel({ premiumUser: false });
 
-    expect(screen.getByRole("heading", { level: 1, name: "Organizations" })).toBeVisible();
     expect(screen.getByText(/LiteLLM Enterprise feature/i)).toBeInTheDocument();
     expect(screen.queryByText("+ Create New Organization")).not.toBeInTheDocument();
   });
@@ -113,7 +112,6 @@ describe("OrganizationsPanel", () => {
   it("shows the create button for a premium admin", () => {
     renderPanel();
 
-    expect(screen.getByRole("heading", { level: 1, name: "Organizations" })).toBeInTheDocument();
     expect(screen.getByText("+ Create New Organization")).toBeInTheDocument();
   });
 

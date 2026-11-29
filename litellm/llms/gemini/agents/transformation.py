@@ -61,7 +61,7 @@ class GeminiAgentsConfig(BaseAgentsAPIConfig):
         self,
         error_message: str,
         status_code: int,
-        headers: Mapping[str, object] | httpx.Headers,
+        headers: dict | httpx.Headers,
     ) -> Exception:
         return GeminiError(
             message=error_message,

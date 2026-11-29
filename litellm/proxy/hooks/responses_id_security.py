@@ -172,9 +172,9 @@ class ResponsesIDSecurity(CustomLogger):
         self,
         user_api_key_dict: "UserAPIKeyAuth",
         cache: "DualCache",
-        data: dict[str, object],
+        data: dict,
         call_type: CallTypesLiteral,
-    ) -> Exception | str | dict[str, object] | None:
+    ) -> Exception | str | dict | None:
         addressed_id_field: Final = _ADDRESSED_RESPONSE_ID_FIELD_BY_CALL_TYPE.get(call_type)
         if addressed_id_field is None:
             return None

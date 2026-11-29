@@ -27,9 +27,7 @@ class PGVectorStoreConfig(OpenAIVectorStoreConfig):
     - api_key: API key for authentication with the PG vector service
     """
 
-    def validate_environment(
-        self, headers: dict[str, object], litellm_params: GenericLiteLLMParams | None
-    ) -> dict[str, object]:
+    def validate_environment(self, headers: dict, litellm_params: GenericLiteLLMParams | None) -> dict:
         """
         Validate environment and set headers for PG vector service authentication
         """
@@ -55,7 +53,7 @@ class PGVectorStoreConfig(OpenAIVectorStoreConfig):
     def get_complete_url(
         self,
         api_base: str | None,
-        litellm_params: dict[str, object],
+        litellm_params: dict,
     ) -> str:
         """
         Get the complete URL for PG vector service endpoints
@@ -77,7 +75,7 @@ class PGVectorStoreConfig(OpenAIVectorStoreConfig):
         vector_store_search_optional_params: VectorStoreSearchOptionalRequestParams,
         api_base: str,
         litellm_logging_obj: LiteLLMLoggingObj,
-        litellm_params: dict[str, object],
+        litellm_params: dict,
         extra_body: dict[str, object] | None = None,
     ) -> tuple[str, dict]:
         encoded_vector_store_id: Final = encode_url_path_segment(vector_store_id, field_name="vector_store_id")

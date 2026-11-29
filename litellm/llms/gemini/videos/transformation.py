@@ -1,9 +1,9 @@
 import base64
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, Final, NoReturn
+from typing import TYPE_CHECKING, Any, Final
 
 import httpx
-from httpx._types import FileContent, RequestFiles
+from httpx._types import RequestFiles
 from pydantic import TypeAdapter
 
 import litellm
@@ -98,7 +98,7 @@ class GeminiVideoConfig(BaseVideoConfig):
     def __init__(self):
         super().__init__()
 
-    def get_supported_openai_params(self, model: str) -> list[str]:
+    def get_supported_openai_params(self, model: str) -> list:
         """
         Get the list of supported OpenAI parameters for Veo video generation.
         Veo supports minimal parameters compared to OpenAI.
@@ -572,63 +572,53 @@ class GeminiVideoConfig(BaseVideoConfig):
         """Video delete is not supported."""
         raise NotImplementedError("Video delete is not supported by Google Veo.")
 
-    def transform_video_create_character_request(
-        self, name: str, video: object, api_base: str, litellm_params: GenericLiteLLMParams, headers: object
-    ) -> NoReturn:
+    def transform_video_create_character_request(self, name, video: object, api_base, litellm_params, headers):
         raise NotImplementedError("video create character is not supported for Gemini")
 
-    def transform_video_create_character_response(
-        self, raw_response: httpx.Response, logging_obj: LiteLLMLoggingObj
-    ) -> NoReturn:
+    def transform_video_create_character_response(self, raw_response, logging_obj):
         raise NotImplementedError("video create character is not supported for Gemini")
 
-    def transform_video_get_character_request(
-        self, character_id: str, api_base: str, litellm_params: GenericLiteLLMParams, headers: object
-    ) -> NoReturn:
+    def transform_video_get_character_request(self, character_id, api_base, litellm_params, headers):
         raise NotImplementedError("video get character is not supported for Gemini")
 
-    def transform_video_get_character_response(
-        self, raw_response: httpx.Response, logging_obj: LiteLLMLoggingObj
-    ) -> NoReturn:
+    def transform_video_get_character_response(self, raw_response, logging_obj):
         raise NotImplementedError("video get character is not supported for Gemini")
 
     def transform_video_edit_request(
         self,
-        prompt: str,
-        video_id: str,
-        api_base: str,
-        litellm_params: GenericLiteLLMParams,
-        headers: object,
-        video_file: FileContent | None = None,
-        extra_body: dict[str, object] | None = None,
-        prefetched_source_data: dict[str, object] | None = None,
-    ) -> NoReturn:
+        prompt,
+        video_id,
+        api_base,
+        litellm_params,
+        headers,
+        video_file=None,
+        extra_body=None,
+        prefetched_source_data=None,
+    ):
         raise NotImplementedError("video edit is not supported for Gemini")
 
     def transform_video_edit_response(
         self,
-        raw_response: httpx.Response,
-        logging_obj: LiteLLMLoggingObj,
-        custom_llm_provider: str | None = None,
-        request_data: object = None,
-    ) -> NoReturn:
+        raw_response,
+        logging_obj,
+        custom_llm_provider=None,
+        request_data=None,
+    ):
         raise NotImplementedError("video edit is not supported for Gemini")
 
     def transform_video_extension_request(
         self,
-        prompt: str,
-        video_id: str,
-        seconds: str,
-        api_base: str,
-        litellm_params: GenericLiteLLMParams,
-        headers: object,
-        extra_body: dict[str, object] | None = None,
-    ) -> NoReturn:
+        prompt,
+        video_id,
+        seconds,
+        api_base,
+        litellm_params,
+        headers,
+        extra_body=None,
+    ):
         raise NotImplementedError("video extension is not supported for Gemini")
 
-    def transform_video_extension_response(
-        self, raw_response: httpx.Response, logging_obj: LiteLLMLoggingObj, custom_llm_provider: str | None = None
-    ) -> NoReturn:
+    def transform_video_extension_response(self, raw_response, logging_obj, custom_llm_provider=None):
         raise NotImplementedError("video extension is not supported for Gemini")
 
     def get_error_class(self, error_message: str, status_code: int, headers: dict | httpx.Headers) -> BaseLLMException:

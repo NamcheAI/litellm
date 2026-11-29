@@ -22,10 +22,10 @@ from litellm.proxy._types import (
     LiteLLM_JWTAuth,
     LiteLLM_UserTable,
     NewUserResponse,
-    ProxyException,
     SSOUserDefinedValues,
+    ProxyException,
 )
-from litellm.proxy.auth.jwt import ClaimReading
+from litellm.proxy.auth.handle_jwt import JWTHandler
 from litellm.proxy.management_endpoints.sso import CustomMicrosoftSSO
 from litellm.proxy.management_endpoints.types import CustomOpenID
 from litellm.proxy.management_endpoints.ui_sso import (
@@ -43,7 +43,6 @@ from litellm.proxy.management_endpoints.ui_sso import (
     read_return_to_cookie,
     sso_lookup_user_ids,
 )
-from litellm.redis.stores.auth_cache import AuthObject
 from litellm.types.proxy.management_endpoints.ui_sso import (
     DefaultTeamSSOParams,
     MicrosoftGraphAPIUserGroupDirectoryObject,
@@ -52,8 +51,7 @@ from litellm.types.proxy.management_endpoints.ui_sso import (
     TeamMappings,
 )
 from tests._master_key import MASTER_KEY
-from tests.unit.proxy.auth._user_table import UserTable, prisma_over, user_row, user_store_over
-from tests.unit.proxy.rust_auth_stores import FakeUserStore, RustAuthStores
+from tests.unit.proxy.auth._user_table import UserTable, prisma_over, user_row
 
 
 @pytest.mark.asyncio
@@ -354,8 +352,10 @@ def test_get_microsoft_callback_response(stubbed_graph_api):
 
 
 
-def _claim_reading(jwtauth: LiteLLM_JWTAuth | None = None) -> ClaimReading:
-    return ClaimReading(jwtauth or LiteLLM_JWTAuth())
+def _jwt_handler_double() -> MagicMock:
+    handler: Final = MagicMock(spec=JWTHandler)
+    handler.litellm_jwtauth = LiteLLM_JWTAuth()
+    return handler
 
 
 GRAPH_ERROR_BODIES: Final = (
@@ -1235,7 +1235,8 @@ def test_generic_response_convertor_normalizes_email():
     }
 
     # Mock JWT handler
-    mock_jwt_handler = _claim_reading()
+    mock_jwt_handler = _jwt_handler_double()
+    mock_jwt_handler.get_team_ids_from_jwt.return_value = []
 
     result = generic_response_convertor(
         response=mock_response,
@@ -1946,7 +1947,7 @@ def test_sso_lookup_user_ids_never_offers_a_blank_id(
 
 
 @pytest.mark.asyncio
-async def test_get_user_info_from_db_user_not_exists_creates_user(rust_auth_stores: RustAuthStores) -> None:
+async def test_get_user_info_from_db_user_not_exists_creates_user() -> None:
     """
     Test that get_user_info_from_db creates a new user when user doesn't exist in DB.
 
@@ -1959,6 +1960,7 @@ async def test_get_user_info_from_db_user_not_exists_creates_user(rust_auth_stor
     from litellm.proxy.management_endpoints.ui_sso import get_user_info_from_db
 
     prisma_client = MagicMock()
+    prisma_client.db.litellm_usertable.find_first = AsyncMock(return_value=None)
     user_api_key_cache = MagicMock()
     proxy_logging_obj = MagicMock()
     user_email = "newuser@example.com"
@@ -2038,7 +2040,7 @@ async def test_get_user_info_from_db_user_not_exists_creates_user(rust_auth_stor
 
 
 @pytest.mark.asyncio
-async def test_get_user_info_from_db_user_exists_updates_user(rust_auth_stores: RustAuthStores) -> None:
+async def test_get_user_info_from_db_user_exists_updates_user() -> None:
     """
     Test that get_user_info_from_db updates existing user when user exists in DB.
 
@@ -2051,6 +2053,7 @@ async def test_get_user_info_from_db_user_exists_updates_user(rust_auth_stores: 
     from litellm.proxy.management_endpoints.ui_sso import get_user_info_from_db
 
     prisma_client = MagicMock()
+    prisma_client.db.litellm_usertable.find_first = AsyncMock(return_value=None)
     user_api_key_cache = MagicMock()
     proxy_logging_obj = MagicMock()
     user_email = "existing@example.com"
@@ -2179,10 +2182,9 @@ async def _sso_user_info_from_db(
 @pytest.mark.parametrize("custom_user_id", [None, "", "   ", 424242])
 @pytest.mark.asyncio
 async def test_get_user_info_from_db_fails_with_500_when_the_database_is_down_for_a_sign_in_with_no_user_id(
-    rust_auth_stores: RustAuthStores, custom_user_id: object
+    custom_user_id: object,
 ) -> None:
-    rust_auth_stores.user.error = _database_outage()
-    prisma_client: Final = MagicMock()
+    prisma_client: Final = MagicMock(**{"db.litellm_usertable.find_unique": AsyncMock(side_effect=_database_outage())})
 
     with pytest.raises(HTTPException) as exc_info:
         await _sso_user_info_from_db(custom_user_id, prisma_client)
@@ -2191,10 +2193,13 @@ async def test_get_user_info_from_db_fails_with_500_when_the_database_is_down_fo
 
 
 @pytest.mark.asyncio
-async def test_get_user_info_from_db_fails_with_500_when_the_database_drops_while_creating_the_account(
-    rust_auth_stores: RustAuthStores,
-) -> None:
-    prisma_client: Final = MagicMock()
+async def test_get_user_info_from_db_fails_with_500_when_the_database_drops_while_creating_the_account() -> None:
+    prisma_client: Final = MagicMock(
+        **{
+            "db.litellm_usertable.find_unique": AsyncMock(return_value=None),
+            "db.litellm_usertable.find_first": AsyncMock(return_value=None),
+        }
+    )
 
     with pytest.raises(HTTPException) as exc_info:
         await _sso_user_info_from_db(None, prisma_client)
@@ -2205,19 +2210,21 @@ async def test_get_user_info_from_db_fails_with_500_when_the_database_drops_whil
 @pytest.mark.parametrize("custom_user_id", ["", "   "])
 @pytest.mark.asyncio
 async def test_get_user_info_from_db_resolves_no_account_when_the_database_finds_none_for_a_blank_user_id(
-    rust_auth_stores: RustAuthStores, custom_user_id: str
+    custom_user_id: str,
 ) -> None:
-    prisma_client: Final = MagicMock()
+    prisma_client: Final = MagicMock(
+        **{
+            "db.litellm_usertable.find_unique": AsyncMock(return_value=None),
+            "db.litellm_usertable.find_first": AsyncMock(return_value=None),
+        }
+    )
 
     assert await _sso_user_info_from_db(custom_user_id, prisma_client) is None
 
 
 @pytest.mark.asyncio
-async def test_get_user_info_from_db_keeps_reading_a_database_outage_as_no_account_for_a_mapped_user_id(
-    rust_auth_stores: RustAuthStores,
-) -> None:
-    rust_auth_stores.user.error = _database_outage()
-    prisma_client: Final = MagicMock()
+async def test_get_user_info_from_db_keeps_reading_a_database_outage_as_no_account_for_a_mapped_user_id() -> None:
+    prisma_client: Final = MagicMock(**{"db.litellm_usertable.find_unique": AsyncMock(side_effect=_database_outage())})
 
     assert await _sso_user_info_from_db("mapped-user-id", prisma_client) is None
 
@@ -2306,7 +2313,8 @@ async def test_get_generic_sso_response_with_additional_headers():
 
     # Arrange
     mock_request = MagicMock(spec=Request)
-    mock_jwt_handler = _claim_reading()
+    mock_jwt_handler = _jwt_handler_double()
+    mock_jwt_handler.get_team_ids_from_jwt.return_value = []
 
     generic_client_id = "test_client_id"
     redirect_url = "http://test.com/callback"
@@ -2378,7 +2386,8 @@ async def test_get_generic_sso_response_with_empty_headers():
 
     # Arrange
     mock_request = MagicMock(spec=Request)
-    mock_jwt_handler = _claim_reading()
+    mock_jwt_handler = _jwt_handler_double()
+    mock_jwt_handler.get_team_ids_from_jwt.return_value = []
 
     generic_client_id = "test_client_id"
     redirect_url = "http://test.com/callback"
@@ -2437,13 +2446,14 @@ async def test_get_generic_sso_response_includes_token_claims_when_enabled(monke
     from litellm.proxy.management_endpoints.ui_sso import get_generic_sso_response
 
     mock_request = MagicMock(spec=Request)
-    mock_jwt_handler = _claim_reading()
-    mock_sso_jwt_handler = _claim_reading(LiteLLM_JWTAuth(team_ids_jwt_field="teams"))
+    mock_jwt_handler = _jwt_handler_double()
+    mock_sso_jwt_handler = _jwt_handler_double()
+    mock_sso_jwt_handler.get_all_jwt_team_ids.return_value = ["team-from-userinfo"]
+    mock_sso_jwt_handler.get_team_ids_from_jwt.return_value = []
 
     userinfo = {
         "sub": "subject-only",
         "groups": ["admins"],
-        "teams": ["team-from-userinfo"],
         "access_token": "",
     }
     access_token = pyjwt.encode(
@@ -2512,10 +2522,12 @@ async def test_get_generic_sso_response_does_not_include_token_claims_when_disab
     from litellm.proxy.management_endpoints.ui_sso import get_generic_sso_response
 
     mock_request = MagicMock(spec=Request)
-    mock_jwt_handler = _claim_reading()
-    mock_sso_jwt_handler = _claim_reading(LiteLLM_JWTAuth(team_ids_jwt_field="teams"))
+    mock_jwt_handler = _jwt_handler_double()
+    mock_sso_jwt_handler = _jwt_handler_double()
+    mock_sso_jwt_handler.get_all_jwt_team_ids.return_value = ["team-from-userinfo"]
+    mock_sso_jwt_handler.get_team_ids_from_jwt.return_value = []
     access_token = pyjwt.encode({"upn": "token-user@example.com"}, "test-secret", algorithm="HS256")
-    userinfo = {"sub": "subject-only", "groups": ["admins"], "teams": ["team-from-userinfo"], "access_token": ""}
+    userinfo = {"sub": "subject-only", "groups": ["admins"], "access_token": ""}
     mock_sso_instance = MagicMock()
     mock_sso_instance.access_token = access_token
     mock_sso_instance.id_token = None
@@ -2553,7 +2565,7 @@ async def test_get_generic_sso_response_does_not_include_token_claims_when_disab
     assert result.display_name is None
     assert result.team_ids == ["team-from-userinfo"]
     assert result.user_role == LitellmUserRoles.PROXY_ADMIN
-    assert received_response == {"sub": "subject-only", "groups": ["admins"], "teams": ["team-from-userinfo"]}
+    assert received_response == {"sub": "subject-only", "groups": ["admins"]}
 
 
 def test_merge_sso_token_claims_precedence_and_invalid_tokens():
@@ -2645,7 +2657,7 @@ async def test_get_generic_sso_response_pkce_merges_token_claims_and_excludes_cr
 
     with (
         patch("litellm.proxy.proxy_server.redis_usage_cache", None),
-        patch("litellm.proxy.proxy_server.sso_flow_cache", pkce_cache),
+        patch("litellm.proxy.proxy_server.user_api_key_cache", pkce_cache),
         patch(
             "litellm.proxy.management_endpoints.ui_sso.get_async_httpx_client",
             side_effect=[token_client, userinfo_client],
@@ -2653,7 +2665,7 @@ async def test_get_generic_sso_response_pkce_merges_token_claims_and_excludes_cr
     ):
         result, received_response, _, _ = await get_generic_sso_response(
             request=request,
-            jwt_handler=_claim_reading(),
+            jwt_handler=_jwt_handler_double(),
             generic_client_id="test-client",
             redirect_url="http://test.com/callback",
             sso_jwt_handler=None,
@@ -2675,7 +2687,7 @@ async def test_get_generic_sso_response_ignores_opaque_and_empty_token_claims(mo
     from litellm.proxy.management_endpoints.ui_sso import get_generic_sso_response
 
     mock_request = MagicMock(spec=Request)
-    mock_jwt_handler = _claim_reading()
+    mock_jwt_handler = _jwt_handler_double()
     userinfo = {
         "preferred_username": "userinfo-user",
         "email": "userinfo@example.com",
@@ -4341,6 +4353,7 @@ class TestCLIKeyRegenerationFlow:
             patch("litellm.proxy.proxy_server.prisma_client", MagicMock()),
             patch("litellm.proxy.proxy_server.master_key", "test-master-key"),
             patch("litellm.proxy.proxy_server.general_settings", {}),
+            patch("litellm.proxy.proxy_server.jwt_handler", MagicMock()),
             patch("litellm.proxy.proxy_server.user_api_key_cache", MagicMock()),
             patch.dict(os.environ, {"GOOGLE_CLIENT_ID": "test-google-id"}, clear=True),
             patch(
@@ -4382,6 +4395,7 @@ class TestCLIKeyRegenerationFlow:
             patch("litellm.proxy.proxy_server.prisma_client", MagicMock()),
             patch("litellm.proxy.proxy_server.master_key", "test-master-key"),
             patch("litellm.proxy.proxy_server.general_settings", {}),
+            patch("litellm.proxy.proxy_server.jwt_handler", MagicMock()),
             patch("litellm.proxy.proxy_server.user_api_key_cache", MagicMock()),
             patch.dict(os.environ, {"GOOGLE_CLIENT_ID": "test-google-id"}, clear=True),
             patch(
@@ -5033,7 +5047,10 @@ class TestProcessSSOJWTAccessToken:
 
     @pytest.fixture
     def mock_jwt_handler(self):
-        return _claim_reading(LiteLLM_JWTAuth(team_ids_jwt_field="groups"))
+        """Create a mock JWT handler for testing"""
+        mock_handler = _jwt_handler_double()
+        mock_handler.get_team_ids_from_jwt.return_value = ["team1", "team2", "team3"]
+        return mock_handler
 
     @pytest.fixture
     def sample_jwt_token(self):
@@ -5083,6 +5100,7 @@ class TestProcessSSOJWTAccessToken:
             mock_jwt_decode.assert_called_once()
 
             # But team IDs should NOT be extracted since they already exist
+            mock_jwt_handler.get_team_ids_from_jwt.assert_not_called()
 
             # Existing team IDs should remain unchanged
             assert result.team_ids == existing_team_ids
@@ -5109,6 +5127,9 @@ class TestProcessSSOJWTAccessToken:
             # Assert
             mock_jwt_decode.assert_called_once_with(
                 sample_jwt_token, options={"verify_signature": False}
+            )
+            mock_jwt_handler.get_team_ids_from_jwt.assert_called_once_with(
+                sample_jwt_payload
             )
 
             # Verify team_ids was added to the dict as a key
@@ -5145,6 +5166,7 @@ class TestProcessSSOJWTAccessToken:
             mock_jwt_decode.assert_called_once()
 
             # But team IDs should NOT be extracted since they already exist
+            mock_jwt_handler.get_team_ids_from_jwt.assert_not_called()
 
             # Existing team IDs should remain unchanged
             assert result["team_ids"] == existing_team_ids
@@ -5165,6 +5187,7 @@ class TestProcessSSOJWTAccessToken:
 
             # Assert nothing was processed
             mock_jwt_decode.assert_not_called()
+            mock_jwt_handler.get_team_ids_from_jwt.assert_not_called()
             assert result.team_ids == []
 
         # Test with empty string access token
@@ -5175,6 +5198,7 @@ class TestProcessSSOJWTAccessToken:
 
             # Assert nothing was processed
             mock_jwt_decode.assert_not_called()
+            mock_jwt_handler.get_team_ids_from_jwt.assert_not_called()
             assert result.team_ids == []
 
     def test_process_sso_jwt_access_token_no_result(
@@ -5195,6 +5219,7 @@ class TestProcessSSOJWTAccessToken:
 
             # Assert nothing was processed
             mock_jwt_decode.assert_not_called()
+            mock_jwt_handler.get_team_ids_from_jwt.assert_not_called()
 
     def test_process_sso_jwt_access_token_non_decode_exception_propagates(
         self, mock_jwt_handler, sample_jwt_token
@@ -5219,16 +5244,18 @@ class TestProcessSSOJWTAccessToken:
                 )
 
             mock_jwt_decode.assert_called_once()
+            mock_jwt_handler.get_team_ids_from_jwt.assert_not_called()
 
     def test_process_sso_jwt_access_token_empty_team_ids_from_jwt(
         self, mock_jwt_handler, sample_jwt_token, sample_jwt_payload
     ):
-        """A token without the configured team claim sets empty team IDs"""
+        """Test processing when JWT handler returns empty team IDs"""
         from litellm.proxy.management_endpoints.ui_sso import (
             process_sso_jwt_access_token,
         )
 
-        mock_jwt_handler = _claim_reading(LiteLLM_JWTAuth(team_ids_jwt_field="teams"))
+        # Configure mock to return empty team IDs
+        mock_jwt_handler.get_team_ids_from_jwt.return_value = []
 
         result = CustomOpenID(id="test_user", email="test@example.com", team_ids=[])
 
@@ -5242,6 +5269,9 @@ class TestProcessSSOJWTAccessToken:
 
             # Assert
             mock_jwt_decode.assert_called_once()
+            mock_jwt_handler.get_team_ids_from_jwt.assert_called_once_with(
+                sample_jwt_payload
+            )
 
             # Even empty team IDs should be set
             assert result.team_ids == []
@@ -5274,6 +5304,7 @@ class TestProcessSSOJWTAccessToken:
         )
 
         # Result should be untouched
+        mock_jwt_handler.get_team_ids_from_jwt.assert_not_called()
         assert result.team_ids == ["existing_team"]
         assert result.user_role is None
 
@@ -5295,6 +5326,10 @@ class TestProcessSSOJWTAccessToken:
         }
         real_jwt_token = pyjwt.encode(payload, "test-secret", algorithm="HS256")
 
+        mock_jwt_handler.get_team_ids_from_jwt.return_value = [
+            "team_alpha",
+            "team_beta",
+        ]
 
         result = CustomOpenID(
             id="user123",
@@ -5314,6 +5349,7 @@ class TestProcessSSOJWTAccessToken:
         )
 
         # Team IDs should be extracted via sso_jwt_handler
+        mock_jwt_handler.get_team_ids_from_jwt.assert_called_once_with(payload)
         assert result.team_ids == ["team_alpha", "team_beta"]
 
         # Role should be extracted from the "role" field in the JWT
@@ -5399,7 +5435,8 @@ class TestGenericResponseConvertorNestedAttributes:
         from litellm.proxy.management_endpoints.ui_sso import generic_response_convertor
 
         # Mock JWT handler
-        mock_jwt_handler = _claim_reading()
+        mock_jwt_handler = _jwt_handler_double()
+        mock_jwt_handler.get_team_ids_from_jwt.return_value = []
 
         # Payload with nested attributes structure
         nested_payload = {
@@ -5469,7 +5506,8 @@ class TestGenericResponseConvertorUserRole:
         from litellm.proxy._types import LitellmUserRoles
         from litellm.proxy.management_endpoints.ui_sso import generic_response_convertor
 
-        mock_jwt_handler = _claim_reading()
+        mock_jwt_handler = _jwt_handler_double()
+        mock_jwt_handler.get_team_ids_from_jwt.return_value = []
 
         sso_response = {
             "preferred_username": "testuser",
@@ -5498,7 +5536,8 @@ class TestGenericResponseConvertorUserRole:
         """
         from litellm.proxy.management_endpoints.ui_sso import generic_response_convertor
 
-        mock_jwt_handler = _claim_reading()
+        mock_jwt_handler = _jwt_handler_double()
+        mock_jwt_handler.get_team_ids_from_jwt.return_value = []
 
         sso_response = {
             "preferred_username": "testuser",
@@ -5804,7 +5843,7 @@ class TestPKCEFunctionality:
 
         with (
             patch("litellm.proxy.proxy_server.redis_usage_cache", None),
-            patch("litellm.proxy.proxy_server.sso_flow_cache", mock_cache),
+            patch("litellm.proxy.proxy_server.user_api_key_cache", mock_cache),
             patch.dict(os.environ, {"GENERIC_CLIENT_USE_PKCE": "true"}),
         ):
             # Act
@@ -5853,7 +5892,7 @@ class TestPKCEFunctionality:
         with patch.dict(os.environ, {"GENERIC_CLIENT_USE_PKCE": "true"}):
             with (
                 patch("litellm.proxy.proxy_server.redis_usage_cache", None),
-                patch("litellm.proxy.proxy_server.sso_flow_cache", mock_cache),
+                patch("litellm.proxy.proxy_server.user_api_key_cache", mock_cache),
             ):
                 # Act
                 result = await SSOAuthenticationHandler.get_generic_sso_redirect_response(
@@ -5926,7 +5965,7 @@ class TestPKCEFunctionality:
         with patch.dict(os.environ, {"GENERIC_CLIENT_USE_PKCE": "true"}):
             with patch("litellm.proxy.proxy_server.redis_usage_cache", mock_redis):
                 with patch(
-                    "litellm.proxy.proxy_server.sso_flow_cache", mock_in_memory
+                    "litellm.proxy.proxy_server.user_api_key_cache", mock_in_memory
                 ):
                     # Pod A: start login, store code_verifier in "Redis"
                     await SSOAuthenticationHandler.get_generic_sso_redirect_response(
@@ -5964,13 +6003,13 @@ class TestPKCEFunctionality:
     async def test_pkce_fallback_in_memory_roundtrip_when_redis_none(self):
         """
         Regression: When redis_usage_cache is None (no Redis configured),
-        code_verifier is stored and retrieved via sso_flow_cache.
+        code_verifier is stored and retrieved via user_api_key_cache.
         Roundtrip works when callback hits same pod (same in-memory cache).
         Single-pod or no-Redis deployments must continue to work.
         """
         from litellm.proxy.management_endpoints.ui_sso import SSOAuthenticationHandler
 
-        # In-memory store (simulates sso_flow_cache on one pod)
+        # In-memory store (simulates user_api_key_cache on one pod)
         in_memory_store = {}
 
         async def async_set_cache(key, value, **kwargs):
@@ -5999,7 +6038,7 @@ class TestPKCEFunctionality:
         with patch.dict(os.environ, {"GENERIC_CLIENT_USE_PKCE": "true"}):
             with patch("litellm.proxy.proxy_server.redis_usage_cache", None):
                 with patch(
-                    "litellm.proxy.proxy_server.sso_flow_cache", mock_in_memory
+                    "litellm.proxy.proxy_server.user_api_key_cache", mock_in_memory
                 ):
                     # Pod A: start login, store code_verifier in in-memory cache
                     await SSOAuthenticationHandler.get_generic_sso_redirect_response(
@@ -6049,7 +6088,7 @@ class TestPKCEFunctionality:
 
         with (
             patch("litellm.proxy.proxy_server.redis_usage_cache", mock_redis),
-            patch("litellm.proxy.proxy_server.sso_flow_cache", mock_in_memory),
+            patch("litellm.proxy.proxy_server.user_api_key_cache", mock_in_memory),
             patch.dict(os.environ, {"GENERIC_CLIENT_USE_PKCE": "true"}, clear=False),
         ):
             mock_request = MagicMock(spec=Request)
@@ -6378,7 +6417,7 @@ class TestPKCEFunctionality:
 
         with (
             patch("litellm.proxy.proxy_server.redis_usage_cache", None),
-            patch("litellm.proxy.proxy_server.sso_flow_cache", mock_cache),
+            patch("litellm.proxy.proxy_server.user_api_key_cache", mock_cache),
             patch.dict(
                 os.environ,
                 {"GENERIC_CLIENT_USE_PKCE": "true", "PKCE_STRICT_CACHE_MISS": "true"},
@@ -6472,7 +6511,7 @@ class TestPKCEFunctionality:
         # Should NOT raise even though the underlying cache delete fails
         with (
             patch("litellm.proxy.proxy_server.redis_usage_cache", None),
-            patch("litellm.proxy.proxy_server.sso_flow_cache", failing_cache),
+            patch("litellm.proxy.proxy_server.user_api_key_cache", failing_cache),
         ):
             await SSOAuthenticationHandler._delete_pkce_verifier(
                 "pkce_verifier:test_state"
@@ -6505,7 +6544,7 @@ class TestPKCEFunctionality:
 
         with (
             patch("litellm.proxy.proxy_server.redis_usage_cache", None),
-            patch("litellm.proxy.proxy_server.sso_flow_cache", mock_cache),
+            patch("litellm.proxy.proxy_server.user_api_key_cache", mock_cache),
             patch.dict(
                 os.environ,
                 {"GENERIC_CLIENT_USE_PKCE": "true", "PKCE_STRICT_CACHE_MISS": "true"},
@@ -6550,7 +6589,7 @@ class TestPKCEFunctionality:
         with (
             caplog.at_level(logging.WARNING),
             patch("litellm.proxy.proxy_server.redis_usage_cache", None),
-            patch("litellm.proxy.proxy_server.sso_flow_cache", mock_cache),
+            patch("litellm.proxy.proxy_server.user_api_key_cache", mock_cache),
             patch.dict(
                 os.environ,
                 {"GENERIC_CLIENT_USE_PKCE": "true", "PKCE_STRICT_CACHE_MISS": "false"},
@@ -6639,7 +6678,7 @@ class TestPKCEFunctionality:
         with (
             caplog.at_level(logging.WARNING),
             patch("litellm.proxy.proxy_server.redis_usage_cache", None),
-            patch("litellm.proxy.proxy_server.sso_flow_cache", mock_cache),
+            patch("litellm.proxy.proxy_server.user_api_key_cache", mock_cache),
             patch.dict(
                 os.environ,
                 {"GENERIC_CLIENT_USE_PKCE": "true", "PKCE_STRICT_CACHE_MISS": "false"},
@@ -6686,7 +6725,7 @@ class TestPKCEFunctionality:
 
         with (
             patch("litellm.proxy.proxy_server.redis_usage_cache", None),
-            patch("litellm.proxy.proxy_server.sso_flow_cache", mock_cache),
+            patch("litellm.proxy.proxy_server.user_api_key_cache", mock_cache),
             patch.dict(os.environ, {"GENERIC_CLIENT_USE_PKCE": "true"}, clear=False),
         ):
             result = await SSOAuthenticationHandler.prepare_token_exchange_parameters(
@@ -7947,7 +7986,8 @@ def test_generic_response_convertor_with_extra_attributes(monkeypatch):
         "custom_field3": {"nested": "data"},
     }
 
-    mock_jwt_handler = _claim_reading()
+    mock_jwt_handler = _jwt_handler_double()
+    mock_jwt_handler.get_team_ids_from_jwt.return_value = []
 
     result = generic_response_convertor(
         response=mock_response,
@@ -7980,7 +8020,8 @@ def test_generic_response_convertor_without_extra_attributes(monkeypatch):
         "custom_field2": "value2",
     }
 
-    mock_jwt_handler = _claim_reading()
+    mock_jwt_handler = _jwt_handler_double()
+    mock_jwt_handler.get_team_ids_from_jwt.return_value = []
 
     result = generic_response_convertor(
         response=mock_response,
@@ -8007,7 +8048,8 @@ def test_generic_response_convertor_extra_attributes_with_nested_paths(monkeypat
         "org_info": {"department": "Engineering", "manager": "Jane Smith"},
     }
 
-    mock_jwt_handler = _claim_reading()
+    mock_jwt_handler = _jwt_handler_double()
+    mock_jwt_handler.get_team_ids_from_jwt.return_value = []
 
     result = generic_response_convertor(
         response=mock_response,
@@ -8033,7 +8075,8 @@ def test_generic_response_convertor_extra_attributes_missing_field(monkeypatch):
         "email": "user@example.com",
     }
 
-    mock_jwt_handler = _claim_reading()
+    mock_jwt_handler = _jwt_handler_double()
+    mock_jwt_handler.get_team_ids_from_jwt.return_value = []
 
     result = generic_response_convertor(
         response=mock_response,
@@ -8455,13 +8498,18 @@ class TestSyncUserRoleFromJwtRoleMap:
 
     @staticmethod
     def _make_jwt_handler():
+        from litellm.caching.caching import DualCache
         from litellm.proxy._types import (
             JWTLiteLLMRoleMap,
+            LiteLLM_JWTAuth,
             LitellmUserRoles,
         )
 
-        return ClaimReading(
-            LiteLLM_JWTAuth(
+        handler = JWTHandler()
+        handler.update_environment(
+            prisma_client=None,
+            user_api_key_cache=DualCache(),
+            litellm_jwtauth=LiteLLM_JWTAuth(
                 roles_jwt_field="custom_roles",
                 user_id_upsert=True,
                 sync_user_role_and_teams=True,
@@ -8475,8 +8523,9 @@ class TestSyncUserRoleFromJwtRoleMap:
                         litellm_role=LitellmUserRoles.INTERNAL_USER,
                     ),
                 ],
-            )
+            ),
         )
+        return handler
 
     @staticmethod
     def _make_sso_values(user_role=None):
@@ -8495,7 +8544,7 @@ class TestSyncUserRoleFromJwtRoleMap:
     @pytest.mark.asyncio
     async def test_stripped_response_has_no_roles(self):
         """Bug repro: stripped received_response lacks role claims."""
-        from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
+        from litellm.caching.caching import DualCache
 
         handler = self._make_jwt_handler()
         sso_values = self._make_sso_values()
@@ -8505,7 +8554,7 @@ class TestSyncUserRoleFromJwtRoleMap:
             received_response={"token_type": "Bearer", "expires_in": 3600},
             user_info=None,
             prisma_client=AsyncMock(),
-            user_api_key_cache=UserApiKeyCache(),
+            user_api_key_cache=DualCache(),
             user_defined_values=sso_values,
         )
 
@@ -8514,7 +8563,7 @@ class TestSyncUserRoleFromJwtRoleMap:
     @pytest.mark.asyncio
     async def test_decoded_access_token_maps_role(self):
         """Decoded JWT payload with role claims maps correctly."""
-        from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
+        from litellm.caching.caching import DualCache
         from litellm.proxy._types import LitellmUserRoles
 
         handler = self._make_jwt_handler()
@@ -8528,7 +8577,7 @@ class TestSyncUserRoleFromJwtRoleMap:
             },
             user_info=None,
             prisma_client=AsyncMock(),
-            user_api_key_cache=UserApiKeyCache(),
+            user_api_key_cache=DualCache(),
             user_defined_values=sso_values,
         )
 
@@ -8537,11 +8586,11 @@ class TestSyncUserRoleFromJwtRoleMap:
     @pytest.mark.asyncio
     async def test_existing_user_role_updated_in_db_and_cache(self):
         """Existing user with stale role gets updated in DB and cache."""
-        from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
+        from litellm.caching.caching import DualCache
         from litellm.proxy._types import LitellmUserRoles
 
         handler = self._make_jwt_handler()
-        cache = UserApiKeyCache()
+        cache = DualCache()
         prisma = AsyncMock()
         prisma.db.litellm_usertable.update = AsyncMock()
         user_id = "testuser@example.com"
@@ -8550,7 +8599,9 @@ class TestSyncUserRoleFromJwtRoleMap:
             user_id=user_id,
             user_role=LitellmUserRoles.INTERNAL_USER_VIEW_ONLY.value,
         )
-        await cache.async_set_cache(key=AuthObject.user(user_id), value=existing_user.model_dump(), ttl=60)
+        await cache.async_set_cache(
+            key=user_id, value=existing_user.model_dump(), ttl=60
+        )
 
         sso_values = self._make_sso_values(
             user_role=LitellmUserRoles.INTERNAL_USER_VIEW_ONLY.value,
@@ -8571,13 +8622,11 @@ class TestSyncUserRoleFromJwtRoleMap:
         )
         assert existing_user.user_role == LitellmUserRoles.PROXY_ADMIN.value
         assert sso_values["user_role"] == LitellmUserRoles.PROXY_ADMIN.value
-        cached: Final = await cache.async_get_cache(AuthObject.user(user_id), model_type=LiteLLM_UserTable)
-        assert cached is not None and cached.user_role == LitellmUserRoles.PROXY_ADMIN.value
 
     @pytest.mark.asyncio
     async def test_same_role_no_db_write(self):
         """No DB update when the mapped role matches the existing role."""
-        from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
+        from litellm.caching.caching import DualCache
         from litellm.proxy._types import LitellmUserRoles
 
         handler = self._make_jwt_handler()
@@ -8601,7 +8650,7 @@ class TestSyncUserRoleFromJwtRoleMap:
             },
             user_info=existing_user,
             prisma_client=prisma,
-            user_api_key_cache=UserApiKeyCache(),
+            user_api_key_cache=DualCache(),
             user_defined_values=sso_values,
         )
 
@@ -8905,7 +8954,7 @@ class TestPKCEStateCookieBinding:
         ):
             await get_generic_sso_response(
                 request=mock_request,
-                jwt_handler=_claim_reading(),
+                jwt_handler=_jwt_handler_double(),
                 generic_client_id="cid",
                 redirect_url="https://proxy.example.com/sso/callback",
                 sso_jwt_handler=None,
@@ -8957,7 +9006,7 @@ class TestPKCEStateCookieBinding:
         ):
             await get_generic_sso_response(
                 request=mock_request,
-                jwt_handler=_claim_reading(),
+                jwt_handler=_jwt_handler_double(),
                 generic_client_id="cid",
                 redirect_url="https://proxy.example.com/sso/callback",
                 sso_jwt_handler=None,
@@ -9020,7 +9069,8 @@ class TestPKCEStateCookieBinding:
                 },
             ),
         ):
-            jwt_handler = _claim_reading()
+            jwt_handler = _jwt_handler_double()
+            jwt_handler.get_team_ids_from_jwt.return_value = []
             result, _, _, _ = await get_generic_sso_response(
                 request=mock_request,
                 jwt_handler=jwt_handler,
@@ -9126,6 +9176,7 @@ async def test_debug_sso_callback_renders_full_jwt_claims():
         patch("litellm.proxy.proxy_server.general_settings", {}),
         patch("litellm.proxy.proxy_server.prisma_client", MagicMock()),
         patch("litellm.proxy.proxy_server.user_api_key_cache", MagicMock()),
+        patch("litellm.proxy.proxy_server.jwt_handler", _jwt_handler_double()),
     ):
         # Microsoft / Google envs may leak in from other tests — ensure only
         # the generic path runs.
@@ -9211,6 +9262,7 @@ async def test_debug_sso_callback_handles_missing_raw_response():
         patch("litellm.proxy.proxy_server.general_settings", {}),
         patch("litellm.proxy.proxy_server.prisma_client", MagicMock()),
         patch("litellm.proxy.proxy_server.user_api_key_cache", MagicMock()),
+        patch("litellm.proxy.proxy_server.jwt_handler", _jwt_handler_double()),
     ):
         for var in ("GENERIC_CLIENT_ID", "GOOGLE_CLIENT_ID"):
             os.environ.pop(var, None)
@@ -9261,6 +9313,7 @@ async def _render_debug_page(provider_env, id_jag_registered, force_inert=False)
         patch("litellm.proxy.proxy_server.general_settings", {}),  # test-quality-ok: debug endpoint reads proxy globals
         patch("litellm.proxy.proxy_server.prisma_client", MagicMock()),  # test-quality-ok: debug endpoint reads proxy DB
         patch("litellm.proxy.proxy_server.user_api_key_cache", MagicMock()),  # test-quality-ok: debug endpoint reads proxy globals
+        patch("litellm.proxy.proxy_server.jwt_handler", _jwt_handler_double()),  # test-quality-ok: debug endpoint reads proxy globals
     ]
     if force_inert:
         stack.append(
@@ -9343,6 +9396,96 @@ async def test_debug_page_survives_a_store_outage(monkeypatch, caplog):
     retention_check.assert_awaited_once()
 
     assert _id_jag_gap_warnings(caplog) == []
+
+
+async def _render_legacy_login_page(env_overrides, general_settings):
+    from litellm.proxy.management_endpoints.ui_sso import google_login
+
+    mock_request = MagicMock(spec=Request)
+    mock_request.base_url = "http://proxy.example.com/"
+
+    with (
+        # snapshot os.environ so the mutations below are reverted on exit
+        patch.dict(os.environ, {}, clear=False),
+        patch("litellm.proxy.proxy_server.master_key", MASTER_KEY),
+        patch("litellm.proxy.proxy_server.prisma_client", MagicMock()),
+        patch("litellm.proxy.proxy_server.premium_user", False),
+        patch("litellm.proxy.proxy_server.general_settings", general_settings),
+        patch("litellm.proxy.proxy_server.user_api_key_cache", MagicMock()),
+        patch("litellm.proxy.proxy_server.user_custom_ui_sso_sign_in_handler", None),
+    ):
+        # No SSO provider configured, so /sso/key/generate renders the legacy
+        # username/password form rather than redirecting to an IdP.
+        for var in (
+            "MICROSOFT_CLIENT_ID",
+            "GOOGLE_CLIENT_ID",
+            "GENERIC_CLIENT_ID",
+            "LITELLM_HIDE_DEFAULT_CREDENTIALS_HINT",
+            "UI_PASSWORD",
+        ):
+            os.environ.pop(var, None)
+        os.environ.update(env_overrides)
+        return await google_login(request=mock_request)
+
+
+@pytest.mark.asyncio
+async def test_legacy_login_page_shows_credentials_hint_by_default():
+    """Control: without the flag, the legacy page still discloses the hint."""
+    response = await _render_legacy_login_page(env_overrides={}, general_settings={})
+
+    body = response.body.decode()
+    assert response.status_code == 200
+    assert "Default Credentials" in body
+    assert "MASTER_KEY" in body
+
+
+@pytest.mark.asyncio
+async def test_legacy_login_page_hides_credentials_hint_via_env_flag():
+    """
+    Regression: an anonymous GET /sso/key/generate must not disclose the
+    'admin / MASTER_KEY' default-credentials hint when
+    LITELLM_HIDE_DEFAULT_CREDENTIALS_HINT is set. The legacy server-rendered
+    page previously ignored this flag while the new UI honored it.
+    """
+    response = await _render_legacy_login_page(
+        env_overrides={"LITELLM_HIDE_DEFAULT_CREDENTIALS_HINT": "true"},
+        general_settings={},
+    )
+
+    body = response.body.decode()
+    assert response.status_code == 200
+    assert "Default Credentials" not in body
+    assert "MASTER_KEY" not in body
+    # the login form itself must still render
+    assert 'name="username"' in body
+
+
+@pytest.mark.asyncio
+async def test_legacy_login_page_hides_credentials_hint_via_general_settings():
+    """The flag is also honored from general_settings, matching the discovery endpoint."""
+    response = await _render_legacy_login_page(
+        env_overrides={},
+        general_settings={"hide_default_credentials_hint": True},
+    )
+
+    body = response.body.decode()
+    assert response.status_code == 200
+    assert "Default Credentials" not in body
+    assert "MASTER_KEY" not in body
+
+
+@pytest.mark.asyncio
+async def test_legacy_login_page_hides_credentials_hint_when_ui_password_set():
+    response = await _render_legacy_login_page(
+        env_overrides={"UI_PASSWORD": "s3cret-pass"},
+        general_settings={},
+    )
+
+    body = response.body.decode()
+    assert response.status_code == 200
+    assert "Default Credentials" not in body
+    assert "MASTER_KEY" not in body
+    assert 'name="username"' in body
 
 
 @pytest.mark.asyncio
@@ -9535,7 +9678,8 @@ async def test_pkce_arm_captures_sso_assertion():
             },
         ),
     ):
-        jwt_handler = _claim_reading()
+        jwt_handler = _jwt_handler_double()
+        jwt_handler.get_team_ids_from_jwt.return_value = []
         result, received_response, _, sso_assertion = await get_generic_sso_response(
             request=mock_request,
             jwt_handler=jwt_handler,
@@ -9560,7 +9704,8 @@ async def test_verify_and_process_arm_captures_sso_assertion():
 
     id_token = _ema_id_token()
     mock_request = MagicMock(spec=Request)
-    mock_jwt_handler = _claim_reading()
+    mock_jwt_handler = _jwt_handler_double()
+    mock_jwt_handler.get_team_ids_from_jwt.return_value = []
 
     mock_sso_instance = MagicMock()
     mock_sso_instance.verify_and_process = AsyncMock(
@@ -9623,8 +9768,9 @@ def _generic_sso_callback_request() -> Request:
     )
 
 
-def _generic_sso_jwt_handler() -> ClaimReading:
-    jwt_handler = _claim_reading()
+def _generic_sso_jwt_handler() -> MagicMock:
+    jwt_handler = _jwt_handler_double()
+    jwt_handler.get_team_ids_from_jwt.return_value = []
     return jwt_handler
 
 
@@ -9971,6 +10117,7 @@ async def test_ui_login_through_microsoft_or_google_hands_its_assertion_to_the_r
         patch("litellm.proxy.proxy_server.prisma_client", MagicMock()),
         patch("litellm.proxy.proxy_server.master_key", "sk-master"),
         patch("litellm.proxy.proxy_server.general_settings", {}),
+        patch("litellm.proxy.proxy_server.jwt_handler", MagicMock()),
         patch("litellm.proxy.proxy_server.user_api_key_cache", MagicMock()),
         patch(  # test-quality-ok: stubs the upstream IdP token exchange, where the token response is read
             f"{sso_class}.verify_and_process", autospec=True, side_effect=fake_verify
@@ -11142,8 +11289,15 @@ async def test_cli_sso_login_never_serves_the_admin_login_form_on_a_ui_disabled_
     assert 'name="username"' not in body
 
 
-def _upsert_jwt_handler(**jwtauth: object) -> ClaimReading:
-    return ClaimReading(LiteLLM_JWTAuth(**jwtauth))
+def _upsert_jwt_handler(**jwtauth: object) -> JWTHandler:
+    from litellm.caching.caching import DualCache
+    from litellm.proxy._types import LiteLLM_JWTAuth
+
+    handler: Final = JWTHandler()
+    handler.update_environment(
+        prisma_client=None, user_api_key_cache=DualCache(), litellm_jwtauth=LiteLLM_JWTAuth(**jwtauth)
+    )
+    return handler
 
 
 @pytest.mark.parametrize(
@@ -11414,10 +11568,9 @@ async def _sso_sign_in(table: UserTable, sso_id: str, email_verified: bool | Non
     [("owner@example.com", None), ("other@example.com", "owner@example.com")],
 )
 async def test_repeat_sso_sign_in_stores_an_email_only_when_no_other_user_has_it(
-    rust_auth_stores: RustAuthStores, other_email: str, stored: str | None
+    other_email: str, stored: str | None
 ) -> None:
     table: Final = UserTable(user_row("owner", other_email, sso_user_id="idp-owner"), user_row("idp-new", None))
-    rust_auth_stores.user = user_store_over(table)
 
     user: Final = await _sso_sign_in(table, "idp-new")
 
@@ -11427,15 +11580,14 @@ async def test_repeat_sso_sign_in_stores_an_email_only_when_no_other_user_has_it
     assert table.row("owner").sso_user_id == "idp-owner"
 
 
-class _EmailLookupDown(FakeUserStore):
-    async def email_belongs_to_another_user(self, user_email: str, user_id: str) -> bool:
+class _EmailLookupDown(UserTable):
+    async def find_first(self, where: Mapping[str, object], include: object = None) -> LiteLLM_UserTable | None:
         raise TimeoutError("user table timed out")
 
 
 @pytest.mark.asyncio
-async def test_sso_sign_in_keeps_the_user_when_the_email_in_use_check_fails(rust_auth_stores: RustAuthStores) -> None:
-    table: Final = UserTable(user_row("idp-new", "old@example.com", sso_user_id="idp-new"))
-    rust_auth_stores.user = user_store_over(table, _EmailLookupDown)
+async def test_sso_sign_in_keeps_the_user_when_the_email_in_use_check_fails() -> None:
+    table: Final = _EmailLookupDown(user_row("idp-new", "old@example.com", sso_user_id="idp-new"))
 
     user: Final = await _sso_sign_in(table, "idp-new")
 
@@ -11445,32 +11597,28 @@ async def test_sso_sign_in_keeps_the_user_when_the_email_in_use_check_fails(rust
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "owner_sso_user_id, email_verified",
-    [("idp-owner", None), (None, False)],
+    "owner_sso_user_id, email_verified, new_user_email",
+    [("idp-owner", None, None), (None, False, None), (None, None, None)],
 )
 async def test_first_sso_sign_in_creates_its_own_user_without_another_users_email(
-    rust_auth_stores: RustAuthStores,
-    owner_sso_user_id: str | None,
-    email_verified: bool | None,
+    owner_sso_user_id: str | None, email_verified: bool | None, new_user_email: str | None
 ) -> None:
     table: Final = UserTable(user_row("owner", "owner@example.com", sso_user_id=owner_sso_user_id))
-    rust_auth_stores.user = user_store_over(table)
+    links_owner: Final = owner_sso_user_id is None and email_verified is None
 
     with patch("litellm.proxy.proxy_server.prisma_client", prisma_over(table)):
         user: Final = await _sso_sign_in(table, "idp-new", email_verified=email_verified)
 
-    assert getattr(user, "user_id", None) == "idp-new"
-    assert table.row("owner").sso_user_id == owner_sso_user_id
-    assert table.row("idp-new").user_email is None
+    assert getattr(user, "user_id", None) == ("owner" if links_owner else "idp-new")
+    assert table.row("owner").sso_user_id == ("idp-new" if links_owner else owner_sso_user_id)
+    if not links_owner:
+        assert table.row("idp-new").user_email == new_user_email
 
 
 @pytest.mark.asyncio
-async def test_repeat_sso_sign_in_keeps_the_earlier_email_write_when_opted_out(
-    monkeypatch: pytest.MonkeyPatch, rust_auth_stores: RustAuthStores
-) -> None:
+async def test_repeat_sso_sign_in_keeps_the_earlier_email_write_when_opted_out(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LITELLM_EMAIL_FALLBACK_LINKS_ANY_USER", "true")
     table: Final = UserTable(user_row("owner", "owner@example.com", sso_user_id="idp-owner"), user_row("idp-new", None))
-    rust_auth_stores.user = user_store_over(table)
 
     await _sso_sign_in(table, "idp-new")
 
@@ -11478,28 +11626,22 @@ async def test_repeat_sso_sign_in_keeps_the_earlier_email_write_when_opted_out(
 
 
 @pytest.mark.asyncio
-async def test_repeat_sso_sign_in_with_an_unchanged_email_runs_no_email_lookup(
-    rust_auth_stores: RustAuthStores,
-) -> None:
+async def test_repeat_sso_sign_in_with_an_unchanged_email_runs_no_email_lookup() -> None:
     table: Final = UserTable(user_row("idp-new", "Owner@Example.com", sso_user_id="idp-new"))
-    rust_auth_stores.user = user_store_over(table)
 
     await _sso_sign_in(table, "idp-new")
 
-    assert rust_auth_stores.user.email_checks == []
+    assert table.first_lookups == []
 
 
 @pytest.mark.asyncio
-async def test_sso_sign_in_with_custom_values_missing_user_id_finds_the_existing_user(
-    rust_auth_stores: RustAuthStores,
-) -> None:
+async def test_sso_sign_in_with_custom_values_missing_user_id_finds_the_existing_user() -> None:
     from litellm.proxy.auth import auth_checks
     from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
     from litellm.proxy.management_endpoints.ui_sso import get_user_info_from_db
 
     auth_checks.last_db_access_time.clear()
     table: Final = UserTable(user_row("idp-new", "owner@example.com", sso_user_id="idp-new"))
-    rust_auth_stores.user = user_store_over(table)
 
     user: Final = await get_user_info_from_db(
         result=CustomOpenID(id="idp-new", email="owner@example.com", team_ids=[]),

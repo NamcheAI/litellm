@@ -10,29 +10,16 @@ from typing_extensions import (
     TypedDict,
 )
 
-from litellm.types.llms.openai import (
-    ChatCompletionFileObject,
-    EmbeddingInput,
-    ImageURLListItem,
-    OpenAIChatCompletionTextObject,
-)
+from litellm.types.llms.openai import ChatCompletionFileObject, EmbeddingInput
 from litellm.types.token_count import TokenCountSourceFields
 
 # Gemini supports nested-list inputs (e.g. [["text", "image"]]) as an explicit
 # opt-in for combined embeddings — a provider-specific extension of the
 # OpenAI-faithful EmbeddingInput shape.
-GeminiEmbeddingElement = str | ChatCompletionFileObject | OpenAIChatCompletionTextObject
+GeminiEmbeddingElement = str | ChatCompletionFileObject
 GeminiEmbeddingInput = (
     EmbeddingInput | list[GeminiEmbeddingElement] | list[list[str]] | list[list[GeminiEmbeddingElement]]
 )
-
-
-class GeminiImageProviderSpecificFields(TypedDict, total=False):
-    thought_signature: ReadOnly[str]
-
-
-class GeminiImageURLListItem(ImageURLListItem):
-    provider_specific_fields: ReadOnly[GeminiImageProviderSpecificFields]
 
 
 class FunctionResponse(TypedDict, total=False):
@@ -62,17 +49,15 @@ class BlobType(TypedDict, total=False):
     data: Required[str]
 
 
+class FunctionResponsePartType(TypedDict, total=False):
+    inline_data: BlobType
+    file_data: FileDataType
+
+
 class VideoMetadataType(TypedDict, total=False):
     fps: ReadOnly[float]
     startOffset: ReadOnly[str]
     endOffset: ReadOnly[str]
-
-
-class FunctionResponsePartType(TypedDict, total=False):
-    inline_data: BlobType
-    file_data: FileDataType
-    media_resolution: ReadOnly[Literal["low", "medium", "high"]]
-    video_metadata: ReadOnly[VideoMetadataType]
 
 
 class PartType(TypedDict, total=False):
@@ -234,7 +219,7 @@ class SafetSettingsConfig(TypedDict, total=False):
 class GeminiThinkingConfig(TypedDict, total=False):
     includeThoughts: bool
     thinkingBudget: int
-    thinkingLevel: ReadOnly[Literal["minimal", "low", "medium", "high", "xhigh"]]
+    thinkingLevel: Literal["minimal", "low", "medium", "high"]
 
 
 GeminiResponseModalities = Literal["TEXT", "IMAGE", "AUDIO", "VIDEO"]
@@ -669,7 +654,6 @@ class VertexAIBatchEmbeddingsRequestBody(TypedDict, total=False):
 
 class VertexAIBatchEmbeddingsResponseObject(TypedDict):
     embeddings: list[ContentEmbeddings]
-    usageMetadata: NotRequired[ReadOnly[object]]
 
 
 class GeminiEmbedContentRequestBody(TypedDict, total=False):

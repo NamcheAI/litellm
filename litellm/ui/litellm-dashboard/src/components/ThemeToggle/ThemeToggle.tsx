@@ -9,23 +9,11 @@ import { Button } from "@/components/ui/button";
 
 const oppositeTheme = (isDark: boolean) => (isDark ? "light" : "dark");
 
-const emptySubscribe = () => () => {};
-
-export function useThemeToggle() {
+const ThemeToggle: React.FC = () => {
   const { t } = useTranslation();
   const { setTheme, resolvedTheme } = useTheme();
-  const mounted = React.useSyncExternalStore(
-    emptySubscribe,
-    () => true,
-    () => false,
-  );
-  const isDark = mounted && resolvedTheme === "dark";
+  const isDark = resolvedTheme === "dark";
   const label = isDark ? t("themeToggle.switchToLight") : t("themeToggle.switchToDark");
-  return { isDark, label, toggleTheme: () => setTheme(oppositeTheme(isDark)) };
-}
-
-const ThemeToggle: React.FC = () => {
-  const { isDark, label, toggleTheme } = useThemeToggle();
 
   return (
     <Button
@@ -34,7 +22,7 @@ const ThemeToggle: React.FC = () => {
       aria-label={label}
       title={label}
       className="text-muted-foreground"
-      onClick={toggleTheme}
+      onClick={() => setTheme(oppositeTheme(isDark))}
     >
       {isDark ? <Moon /> : <Sun />}
     </Button>

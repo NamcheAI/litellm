@@ -2,11 +2,8 @@ name: LiteLLM Rust DB
 
 on:
   push:
-    branches:
-      - main
     paths:
       - "litellm/rust/crates/db/**"
-      - "litellm/rust/crates/repositories/**"
       - "litellm/rust/Cargo.toml"
       - "litellm/rust/Cargo.lock"
       - "litellm/rust/clippy.toml"
@@ -22,12 +19,8 @@ on:
     branches:
       - main
       - "litellm_**"
-      - "rc/**"
-      - "stable/**"
-      - "lts/**"
     paths:
       - "litellm/rust/crates/db/**"
-      - "litellm/rust/crates/repositories/**"
       - "litellm/rust/Cargo.toml"
       - "litellm/rust/Cargo.lock"
       - "litellm/rust/clippy.toml"
@@ -110,8 +103,8 @@ jobs:
         run: cargo install sqlx-cli --version 0.9.0 --locked --no-default-features -F postgres
 
       - name: Check SQLx query metadata
-        working-directory: litellm/rust/crates/repositories
+        working-directory: litellm/rust/crates/db
         run: cargo sqlx prepare --check
 
       - name: Test database queries
-        run: cargo test -p litellm-db -p litellm-repositories --locked -- --include-ignored
+        run: cargo test -p litellm-db --locked -- --include-ignored

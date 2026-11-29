@@ -6,21 +6,19 @@ a default budget to end users without explicit budgets.
 """
 
 import uuid
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 
-from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
 import litellm
 from litellm.proxy._types import LiteLLM_BudgetTable, LiteLLM_EndUserTable
 from litellm.proxy.auth.auth_checks import get_end_user_object
 from litellm.caching import DualCache
-from tests.unit.proxy.rust_auth_stores import RustAuthStores
 
 
 @pytest.mark.asyncio
-async def test_default_budget_applied_to_end_user_without_budget(rust_auth_stores: RustAuthStores):
+async def test_default_budget_applied_to_end_user_without_budget():
     """
     Core scenario: End user without explicit budget gets default budget applied.
     This is the main use case - applying limits to all unbudgeted end users.
@@ -48,10 +46,16 @@ async def test_default_budget_applied_to_end_user_without_budget(rust_auth_store
     }
 
     mock_prisma_client = MagicMock()
-    rust_auth_stores.end_user.rows[end_user_id] = mock_end_user_data
-    rust_auth_stores.budget.rows[default_budget.budget_id] = default_budget.model_dump()
+    mock_prisma_client.db.litellm_endusertable.find_unique = AsyncMock(
+        return_value=MagicMock(dict=lambda: mock_end_user_data)
+    )
+    mock_prisma_client.db.litellm_budgettable.find_unique = AsyncMock(
+        return_value=MagicMock(dict=lambda: default_budget.dict())
+    )
 
-    mock_cache = UserApiKeyCache()
+    mock_cache = AsyncMock(spec=DualCache)
+    mock_cache.async_get_cache = AsyncMock(return_value=None)
+    mock_cache.async_set_cache = AsyncMock()
 
     result = await get_end_user_object(
         end_user_id=end_user_id,
@@ -72,7 +76,7 @@ async def test_default_budget_applied_to_end_user_without_budget(rust_auth_store
 
 
 @pytest.mark.asyncio
-async def test_explicit_budget_not_overridden_by_default(rust_auth_stores: RustAuthStores):
+async def test_explicit_budget_not_overridden_by_default():
     """
     Core scenario: End users with explicit budgets keep their budgets.
     The default should not override user-specific configurations.
@@ -100,9 +104,13 @@ async def test_explicit_budget_not_overridden_by_default(rust_auth_stores: RustA
     }
 
     mock_prisma_client = MagicMock()
-    rust_auth_stores.end_user.rows[end_user_id] = mock_end_user_data
+    mock_prisma_client.db.litellm_endusertable.find_unique = AsyncMock(
+        return_value=MagicMock(dict=lambda: mock_end_user_data)
+    )
 
-    mock_cache = UserApiKeyCache()
+    mock_cache = AsyncMock(spec=DualCache)
+    mock_cache.async_get_cache = AsyncMock(return_value=None)
+    mock_cache.async_set_cache = AsyncMock()
 
     result = await get_end_user_object(
         end_user_id=end_user_id,
@@ -121,7 +129,7 @@ async def test_explicit_budget_not_overridden_by_default(rust_auth_stores: RustA
 
 
 @pytest.mark.asyncio
-async def test_budget_enforcement_blocks_over_budget_users(rust_auth_stores: RustAuthStores):
+async def test_budget_enforcement_blocks_over_budget_users():
     """
     Core scenario: Budget limits are actually enforced via _check_end_user_budget.
     Users who exceed their budget should be blocked.
@@ -153,10 +161,16 @@ async def test_budget_enforcement_blocks_over_budget_users(rust_auth_stores: Rus
     }
 
     mock_prisma_client = MagicMock()
-    rust_auth_stores.end_user.rows[end_user_id] = mock_end_user_data
-    rust_auth_stores.budget.rows[default_budget.budget_id] = default_budget.model_dump()
+    mock_prisma_client.db.litellm_endusertable.find_unique = AsyncMock(
+        return_value=MagicMock(dict=lambda: mock_end_user_data)
+    )
+    mock_prisma_client.db.litellm_budgettable.find_unique = AsyncMock(
+        return_value=MagicMock(dict=lambda: default_budget.dict())
+    )
 
-    mock_cache = UserApiKeyCache()
+    mock_cache = AsyncMock(spec=DualCache)
+    mock_cache.async_get_cache = AsyncMock(return_value=None)
+    mock_cache.async_set_cache = AsyncMock()
 
     # First, get the end user object (this just fetches data, doesn't enforce budget)
     result = await get_end_user_object(
@@ -185,7 +199,7 @@ async def test_budget_enforcement_blocks_over_budget_users(rust_auth_stores: Rus
 
 
 @pytest.mark.asyncio
-async def test_system_works_without_default_budget_configured(rust_auth_stores: RustAuthStores):
+async def test_system_works_without_default_budget_configured():
     """
     Core scenario: System continues to work when no default budget is configured.
     This ensures backward compatibility.
@@ -199,15 +213,19 @@ async def test_system_works_without_default_budget_configured(rust_auth_stores: 
         "spend": 5.0,
         "litellm_budget_table": None,
         "alias": None,
-        "allowed_model_region": "eu",
+        "allowed_model_region": None,
         "default_model": None,
         "blocked": False,
     }
 
     mock_prisma_client = MagicMock()
-    rust_auth_stores.end_user.rows[end_user_id] = mock_end_user_data
+    mock_prisma_client.db.litellm_endusertable.find_unique = AsyncMock(
+        return_value=MagicMock(dict=lambda: mock_end_user_data)
+    )
 
-    mock_cache = UserApiKeyCache()
+    mock_cache = AsyncMock(spec=DualCache)
+    mock_cache.async_get_cache = AsyncMock(return_value=None)
+    mock_cache.async_set_cache = AsyncMock()
 
     result = await get_end_user_object(
         end_user_id=end_user_id,

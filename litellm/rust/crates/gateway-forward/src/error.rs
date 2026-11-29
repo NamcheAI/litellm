@@ -19,9 +19,9 @@ pub enum Error {
     Io(#[from] std::io::Error),
 }
 
-/// Why the forwarder answered a request itself instead of forwarding it to Python.
+/// Why a request got an answer from Rust instead of from Python.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum NotForwarded {
+pub(crate) enum Rejection {
     #[error("HTTP/1.1 request without a Host header")]
     MissingHost,
     #[error("request target has no path to forward")]
@@ -42,7 +42,7 @@ pub(crate) enum NotForwarded {
     Internal,
 }
 
-impl NotForwarded {
+impl Rejection {
     /// A client body that ends early or breaks its framing fails the upstream request too, but
     /// the fault is the client's, not Python's.
     pub fn from_upstream(error: hyper_util::client::legacy::Error) -> Self {
@@ -80,7 +80,7 @@ impl NotForwarded {
     }
 }
 
-impl IntoResponse for NotForwarded {
+impl IntoResponse for Rejection {
     fn into_response(self) -> Response {
         match self.is_gateway_fault() {
             true => tracing::warn!(error = %self, "request not forwarded"),

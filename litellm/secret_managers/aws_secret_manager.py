@@ -12,8 +12,7 @@ import ast
 import base64
 import os
 import re
-from collections.abc import Mapping
-from typing import Final
+from typing import Any, Final
 
 from pydantic import TypeAdapter
 
@@ -128,11 +127,11 @@ class AWSKeyManagementService_V2:
 """
 
 
-def decrypt_env_var() -> Mapping[str, str | bool]:
+def decrypt_env_var() -> dict[str, Any]:
     # setup client class
     aws_kms: Final = AWSKeyManagementService_V2()
     # iterate through env - for `aws_kms/`
-    new_values: Final[dict[str, str | bool]] = {}
+    new_values: Final = {}
     for k, v in os.environ.items():
         if (k is not None and isinstance(k, str) and k.lower().startswith("litellm_secret_aws_kms")) or (
             v is not None and isinstance(v, str) and v.startswith("aws_kms/")

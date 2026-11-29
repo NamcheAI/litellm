@@ -28,9 +28,7 @@ from tests.unit.redis.stores.auth_cache_double import shared_cache
 
 def _auth_cache(redis: RedisCache) -> UserApiKeyCache:
     """A worker's auth cache with ``enable_redis_auth_cache`` on, whose connection the credential cache shares."""
-    cache: Final = shared_cache()[0]
-    cache.attach_redis_cache(redis)
-    return cache
+    return shared_cache(connection=redis)[0]
 
 
 def _prisma(table=None):
@@ -134,31 +132,16 @@ async def test_aget_credentials_returns_plaintext_and_caches_ciphertext(monkeypa
     cache = _auth_cache(redis)
 
     connections = await aget_user_provider_credentials(prisma_client, cache, "user-a", ["copilot-cred"])
-    assert connections == {
-        "copilot-cred": {"access_token": "gho_secret", "github_host": "github.com", "github_login": "octo"}
-    }
+    assert connections == {"copilot-cred": {"access_token": "gho_secret", "github_host": "github.com"}}
 
     # second call served from cache: no new DB read, and cache holds ciphertext not plaintext
     connections2 = await aget_user_provider_credentials(prisma_client, cache, "user-a", ["copilot-cred"])
-    assert connections2 == {
-        "copilot-cred": {"access_token": "gho_secret", "github_host": "github.com", "github_login": "octo"}
-    }
+    assert connections2 == {"copilot-cred": {"access_token": "gho_secret", "github_host": "github.com"}}
     assert table.find_many.await_count == 1
     cached = await redis.async_get_cache(upc._cache_key("user-a", "copilot-cred"))
     assert cached == ciphertext
     assert "gho_secret" not in cached
-    assert cache.store.len_local().objects == 0
-
-
-@pytest.mark.asyncio
-async def test_a_database_outage_is_raised_instead_of_reading_as_not_connected(monkeypatch):
-    table: Final = MagicMock()
-    table.find_many = AsyncMock(side_effect=ConnectionError("database is down"))
-    prisma_client: Final = _prisma(table)
-    cache: Final = _auth_cache(_fake_redis(monkeypatch))
-
-    with pytest.raises(ConnectionError, match="database is down"):
-        await aget_user_provider_credentials(prisma_client, cache, "user-a", ["copilot-cred"])
+    assert await cache.in_memory_cache.async_get_cache(upc._cache_key("user-a", "copilot-cred")) is None
 
 
 @pytest.mark.asyncio
@@ -181,9 +164,7 @@ async def test_aget_connections_preserves_github_host(monkeypatch):
         "user-a",
         ["copilot-cred"],
     )
-    assert connections == {
-        "copilot-cred": {"access_token": "gho_secret", "github_host": "octo.ghe.com", "github_login": "octo"}
-    }
+    assert connections == {"copilot-cred": {"access_token": "gho_secret", "github_host": "octo.ghe.com"}}
 
 
 @pytest.mark.asyncio
@@ -204,7 +185,6 @@ async def test_legacy_connection_without_github_host_defaults_to_github_com(monk
         "copilot-cred": {
             "access_token": "gho_secret",
             "github_host": GITHUB_COPILOT_DEFAULT_HOST,
-            "github_login": "octo",
         }
     }
 
@@ -234,9 +214,7 @@ async def test_invalidate_cache_forces_db_refetch(monkeypatch):
     await aget_user_provider_credentials(prisma_client, cache, "user-a", ["copilot-cred"])
     await drop_user_provider_credential_cache(cache, "user-a", "copilot-cred")
     connections = await aget_user_provider_credentials(prisma_client, cache, "user-a", ["copilot-cred"])
-    assert connections == {
-        "copilot-cred": {"access_token": "gho_new", "github_host": "github.com", "github_login": "octo"}
-    }
+    assert connections == {"copilot-cred": {"access_token": "gho_new", "github_host": "github.com"}}
     assert table.find_many.await_count == 2
 
 
@@ -262,15 +240,11 @@ async def test_disconnect_on_one_worker_invalidates_other_workers_via_redis(monk
 
     # worker A "connects" (DB read + cache write)
     connections_a = await aget_user_provider_credentials(prisma_client, cache_a, "user-a", ["copilot-cred"])
-    assert connections_a == {
-        "copilot-cred": {"access_token": "gho_secret", "github_host": "github.com", "github_login": "octo"}
-    }
+    assert connections_a == {"copilot-cred": {"access_token": "gho_secret", "github_host": "github.com"}}
 
     # worker B reads the same connection straight from Redis (its in-memory layer is empty)
     connections_b = await aget_user_provider_credentials(prisma_client, cache_b, "user-a", ["copilot-cred"])
-    assert connections_b == {
-        "copilot-cred": {"access_token": "gho_secret", "github_host": "github.com", "github_login": "octo"}
-    }
+    assert connections_b == {"copilot-cred": {"access_token": "gho_secret", "github_host": "github.com"}}
 
     # worker A disconnects: the key is overwritten with the not-connected tombstone
     await invalidate_user_provider_credential_cache(cache_a, "user-a", "copilot-cred")
@@ -322,7 +296,7 @@ async def test_redis_read_failure_falls_back_to_the_database(monkeypatch):
     prisma_client = _prisma(table)
 
     assert await aget_user_provider_credentials(prisma_client, cache, "user-a", ["copilot-cred"]) == {
-        "copilot-cred": {"access_token": "gho_secret", "github_host": "github.com", "github_login": "octo"}
+        "copilot-cred": {"access_token": "gho_secret", "github_host": "github.com"}
     }
 
 
@@ -341,7 +315,7 @@ async def test_redis_write_and_delete_failures_do_not_fail_the_request(monkeypat
     prisma_client = _prisma(table)
 
     assert await aget_user_provider_credentials(prisma_client, cache, "user-a", ["copilot-cred"]) == {
-        "copilot-cred": {"access_token": "gho_secret", "github_host": "github.com", "github_login": "octo"}
+        "copilot-cred": {"access_token": "gho_secret", "github_host": "github.com"}
     }
     await invalidate_user_provider_credential_cache(cache, "user-a", "copilot-cred")
 
@@ -361,10 +335,10 @@ async def test_without_redis_no_worker_local_entries_are_kept():
     cache_b = UserApiKeyCache()
 
     assert await aget_user_provider_credentials(prisma_client, cache_a, "user-a", ["copilot-cred"]) == {
-        "copilot-cred": {"access_token": "gho_secret", "github_host": "github.com", "github_login": "octo"}
+        "copilot-cred": {"access_token": "gho_secret", "github_host": "github.com"}
     }
     assert await aget_user_provider_credentials(prisma_client, cache_b, "user-a", ["copilot-cred"]) == {
-        "copilot-cred": {"access_token": "gho_secret", "github_host": "github.com", "github_login": "octo"}
+        "copilot-cred": {"access_token": "gho_secret", "github_host": "github.com"}
     }
     await invalidate_user_provider_credential_cache(cache_b, "user-a", "copilot-cred")
     assert await aget_user_provider_credentials(prisma_client, cache_a, "user-a", ["copilot-cred"]) == {}
@@ -388,7 +362,7 @@ async def test_connect_overwrites_a_not_connected_tombstone(monkeypatch):
     table.find_many = AsyncMock(return_value=[])
     prisma_client = _prisma(table)
     assert await aget_user_provider_credentials(prisma_client, cache, "user-a", ["copilot-cred"]) == {
-        "copilot-cred": {"access_token": "gho_secret", "github_host": "github.com", "github_login": "octo"}
+        "copilot-cred": {"access_token": "gho_secret", "github_host": "github.com"}
     }
     table.find_many.assert_not_awaited()
 
@@ -415,7 +389,7 @@ async def test_stale_not_connected_fill_cannot_overwrite_a_connect_write(monkeyp
 
     await aget_user_provider_credentials(prisma_client, cache, "user-a", ["copilot-cred"])
     assert await aget_user_provider_credentials(prisma_client, cache, "user-a", ["copilot-cred"]) == {
-        "copilot-cred": {"access_token": "gho_secret", "github_host": "github.com", "github_login": "octo"}
+        "copilot-cred": {"access_token": "gho_secret", "github_host": "github.com"}
     }
 
 
@@ -434,7 +408,6 @@ async def test_set_reports_connected_when_delete_clears_a_dropped_write():
     stale entry."""
     store: dict = {}
     silent_redis = SimpleNamespace(
-        store_settings=None,
         async_set_cache=AsyncMock(return_value=None),
         async_get_cache=AsyncMock(side_effect=lambda key: store.get(key)),
         async_delete_cache=AsyncMock(side_effect=lambda key: store.pop(key, None)),
@@ -451,7 +424,6 @@ async def test_set_reports_failure_when_a_stale_entry_survives_both_attempts():
     claiming success."""
     stale = "stale-value"
     silent_redis = SimpleNamespace(
-        store_settings=None,
         async_set_cache=AsyncMock(return_value=None),
         async_get_cache=AsyncMock(return_value=stale),
         async_delete_cache=AsyncMock(return_value=None),

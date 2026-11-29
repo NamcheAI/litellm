@@ -133,7 +133,7 @@ def test_prompt_eval_fallback_when_missing(mock_embedding_response, mock_encodin
         (False, 0, logging.WARNING, "Missing prompt_eval_count and no encoding provided; defaulted to 0."),
     ],
 )
-def test_missing_prompt_eval_count_is_logged(
+def test_missing_prompt_eval_count_is_reported_on_the_given_logger(
     mock_encoding: MagicMock,
     caplog: pytest.LogCaptureFixture,
     use_encoding: bool,
@@ -141,36 +141,22 @@ def test_missing_prompt_eval_count_is_logged(
     level: int,
     message: str,
 ) -> None:
-    with caplog.at_level(logging.DEBUG, logger="LiteLLM"):
+    logger: Final = logging.getLogger("ollama-embedding-prompt-eval-test")
+
+    with caplog.at_level(logging.DEBUG, logger=logger.name):
         response: Final = _process_ollama_embedding_response(
             response_json={"embeddings": [[0.1, 0.2]]},
             prompts=["hello"],
             model="nomic-embed-text",
             model_response=EmbeddingResponse(),
+            logging_obj=logger,
             encoding=mock_encoding if use_encoding else None,
         )
 
     assert response.usage.prompt_tokens == prompt_tokens
-    assert (level, message) in [(record.levelno, record.getMessage()) for record in caplog.records]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("asynchronous", [False, True])
-async def test_sdk_embedding_without_prompt_eval_count_estimates_prompt_tokens(
-    respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch, asynchronous: bool
-) -> None:
-    monkeypatch.setenv("DISABLE_AIOHTTP_TRANSPORT", "True")
-    respx_mock.post("http://ollama.test/api/embed").respond(200, json={"embeddings": [[0.1, 0.2]]})
-
-    response: Final = (
-        await litellm.aembedding(model="ollama/nomic-embed-text", input=["hello"], api_base="http://ollama.test")
-        if asynchronous
-        else litellm.embedding(model="ollama/nomic-embed-text", input=["hello"], api_base="http://ollama.test")
-    )
-
-    assert response.data[0]["embedding"] == [0.1, 0.2]
-    assert response.usage.prompt_tokens > 0
-    assert response.usage.total_tokens == response.usage.prompt_tokens
+    assert [(record.levelno, record.getMessage()) for record in caplog.records if record.name == logger.name] == [
+        (level, message)
+    ]
 
 
 @pytest.mark.parametrize(

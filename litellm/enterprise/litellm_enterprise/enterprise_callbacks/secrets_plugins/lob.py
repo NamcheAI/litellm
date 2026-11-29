@@ -15,7 +15,7 @@ class LobDetector(RegexBasedDetector):
         return "Lob Secret"
 
     @property
-    def denylist(self) -> list[re.Pattern[str]]:
+    def denylist(self) -> list[re.Pattern]:
         return [
             # Lob API Key
             re.compile(

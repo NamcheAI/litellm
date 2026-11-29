@@ -107,18 +107,18 @@ class LunaryLogger:
     def log_event(
         self,
         kwargs,
-        type: object,
-        event: object,
-        run_id: object,
-        model: object,
+        type,
+        event,
+        run_id,
+        model,
         print_verbose,
         extra={},
         input=None,
-        user_id: object = None,
+        user_id=None,
         response_obj=None,
         start_time=datetime.now(timezone.utc),
         end_time=datetime.now(timezone.utc),
-        error: object = None,
+        error=None,
     ):
         try:
             print_verbose(f"Lunary Logging - Logging request for model {model}")

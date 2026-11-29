@@ -14,7 +14,8 @@ import { marketplaceCommand, skillInstallCommand } from "./hubSnippets";
 import { InspectorHeader } from "./InspectorHeader";
 
 function sourceValue(source: Plugin["source"]) {
-  const href = getSourceLink(source);
+  const link = getSourceLink(source);
+  const href = link && source.source === "git-subdir" && source.path ? `${link}/tree/main/${source.path}` : link;
   if (!href) return getSourceDisplayText(source) || null;
   return (
     <Button

@@ -5,8 +5,8 @@ import LensPage from "./page";
 const { auth, workspace } = vi.hoisted(() => ({ auth: vi.fn(), workspace: vi.fn() }));
 vi.mock("@/app/(dashboard)/hooks/useAuthorized", () => ({ default: auth }));
 vi.mock("@/components/lens/EmbeddedLens", () => ({
-  EmbeddedLens: () => {
-    workspace();
+  EmbeddedLens: (props: { accessToken: string; userRole: string; readOnly: boolean }) => {
+    workspace(props);
     return <div>Lens workspace</div>;
   },
 }));
@@ -21,9 +21,18 @@ describe("Lens route", () => {
     expect(workspace).not.toHaveBeenCalled();
   });
 
-  it("shows the Lens page once the dashboard is signed in", () => {
-    auth.mockReturnValue({ accessToken: "test-token", userRole: "Admin", isViewOnly: false });
+  it.each([
+    { userRole: "Admin", isViewOnly: false },
+    { userRole: "Admin Viewer", isViewOnly: true },
+    { userRole: null, isViewOnly: false },
+  ])("passes authorization to the workspace for $userRole", (session) => {
+    auth.mockReturnValue({ accessToken: "test-token", ...session });
     render(<LensPage />);
     expect(screen.getByText("Lens workspace")).toBeVisible();
+    expect(workspace).toHaveBeenCalledWith({
+      accessToken: "test-token",
+      userRole: session.userRole ?? "",
+      readOnly: session.isViewOnly,
+    });
   });
 });

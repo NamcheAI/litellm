@@ -16,7 +16,6 @@ class httpxSpecialProvider(str, Enum):
     GuardrailCallback = "guardrail_callback"
     Caching = "caching"
     Oauth2Check = "oauth2_check"
-    ControlPlane = "control_plane"
     Oauth2Register = "oauth2_register"
     SecretManager = "secret_manager"
     PassThroughEndpoint = "pass_through_endpoint"

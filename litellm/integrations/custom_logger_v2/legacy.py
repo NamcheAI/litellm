@@ -29,7 +29,7 @@ from litellm.integrations.custom_logger_v2.patches import LiveFields
 from litellm.integrations.custom_logger_v2.planner import Entry, HookPlan, plan_hook
 from litellm.integrations.custom_logger_v2.selection import RequestSelection, Selection
 
-ResultT = TypeVar("ResultT")
+ResultT: Final = TypeVar("ResultT")
 
 SyncLegacyBinding: TypeAlias = Callable[[object, object], object]
 
@@ -68,9 +68,7 @@ def legacy_subscription(hook: Hook, parallel: bool) -> Subscription:
         hook=hook,
         handler="call",
         reads=LEGACY_READS,
-        writes=frozenset({Field.deprecated_kwargs})
-        if spec.writes and spec.legacy_rewrites and not gathered
-        else frozenset(),
+        writes=frozenset({Field.deprecated_kwargs}) if spec.writes and not gathered else frozenset(),
         may_abort=may_abort,
         parallel=gathered,
         legacy=True,

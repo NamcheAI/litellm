@@ -31,7 +31,7 @@ else:
     Span = Any
 
 
-_T = TypeVar("_T")
+_T: Final = TypeVar("_T")
 
 
 def _connection_limit(max_connections: object) -> int | None:

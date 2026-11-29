@@ -29,22 +29,6 @@ class GatewayTarget:
 
 
 @dataclass
-class CostTracker:
-    known: float = 0.0
-    unknown_calls: int = 0
-
-    def add(self, cost: float | None) -> None:
-        if cost is None:
-            self.unknown_calls += 1
-            return
-        self.known += cost
-
-    @property
-    def total(self) -> float | None:
-        return None if self.unknown_calls else self.known
-
-
-@dataclass
 class SessionContext:
     """Everything a handler and config need for a session. Owned by the runtime."""
 
@@ -66,7 +50,7 @@ class SessionContext:
     output: type[BaseModel] | None = None
     max_turns: int | None = None
     timeout: float | None = None
-    metadata: Mapping[str, object] = field(default_factory=dict[str, object])
+    metadata: Mapping[str, object] = field(default_factory=dict)
     options: HarnessOptions | None = None
     # Set by the handler after each turn.
     final_text: str = ""
@@ -74,9 +58,5 @@ class SessionContext:
     # Usage for in-process harnesses that call LiteLLM directly (no model endpoint).
     input_tokens: int = 0
     output_tokens: int = 0
-    costs: CostTracker = field(default_factory=CostTracker)
+    cost: float = 0.0
     calls: int = 0
-
-    @property
-    def cost(self) -> float | None:
-        return self.costs.total

@@ -10,7 +10,7 @@ from litellm.types.llms.openai import AllMessageValues, OpenAITextCompletionUser
 from litellm.types.utils import LlmProviders, ModelResponse, TextCompletionResponse
 from litellm.utils import ProviderConfigManager
 
-from ..common_utils import BaseOpenAILLM, OpenAIError, upstream_error_body, upstream_error_response
+from ..common_utils import BaseOpenAILLM, OpenAIError, upstream_error_response
 from ..workload_identity import build_async_openai_client, build_openai_client
 from .transformation import OpenAITextCompletionConfig
 
@@ -21,7 +21,7 @@ class OpenAITextCompletion(BaseLLM):
     def __init__(self) -> None:
         super().__init__()
 
-    def validate_environment(self, api_key: str):
+    def validate_environment(self, api_key):
         headers: Final = {
             "content-type": "application/json",
         }
@@ -39,7 +39,7 @@ class OpenAITextCompletion(BaseLLM):
         custom_llm_provider: str,
         logging_obj: LiteLLMLoggingObj,
         optional_params: dict,
-        print_verbose: Callable[..., object] | None = None,
+        print_verbose: Callable | None = None,
         api_base: str | None = None,
         acompletion: bool = False,
         litellm_params: Mapping[str, object] | None = None,
@@ -169,15 +169,14 @@ class OpenAITextCompletion(BaseLLM):
                 message=error_text,
                 response=upstream_error_response(e),
                 headers=error_headers,
-                body=upstream_error_body(e),
             )
 
     async def acompletion(
         self,
-        logging_obj: LiteLLMLoggingObj,
-        api_base: str | None,
+        logging_obj,
+        api_base: str,
         data: dict,
-        headers: Mapping[str, object],
+        headers: dict,
         model_response: ModelResponse,
         api_key: str,
         model: str,
@@ -231,7 +230,6 @@ class OpenAITextCompletion(BaseLLM):
                 message=error_text,
                 response=upstream_error_response(e),
                 headers=error_headers,
-                body=upstream_error_body(e),
             )
 
     def streaming(
@@ -239,14 +237,14 @@ class OpenAITextCompletion(BaseLLM):
         logging_obj: LiteLLMLoggingObj,
         api_key: str,
         data: dict,
-        headers: Mapping[str, object],
+        headers: dict,
         model_response: ModelResponse,
         model: str,
         timeout: float,
         api_base: str | None = None,
-        max_retries: int | None = None,
+        max_retries=None,
         client=None,
-        organization: str | None = None,
+        organization=None,
         litellm_params: Mapping[str, object] | None = None,
     ):
         openai_client: Final = (
@@ -278,7 +276,6 @@ class OpenAITextCompletion(BaseLLM):
                 message=error_text,
                 response=upstream_error_response(e),
                 headers=error_headers,
-                body=upstream_error_body(e),
             )
         streamwrapper: Final = CustomStreamWrapper(
             completion_stream=response,
@@ -298,23 +295,21 @@ class OpenAITextCompletion(BaseLLM):
             error_response = getattr(e, "response", None)
             if error_headers is None and error_response:
                 error_headers = getattr(error_response, "headers", None)
-            raise OpenAIError(
-                status_code=status_code, message=error_text, headers=error_headers, body=upstream_error_body(e)
-            )
+            raise OpenAIError(status_code=status_code, message=error_text, headers=error_headers)
 
     async def async_streaming(
         self,
         logging_obj: LiteLLMLoggingObj,
         api_key: str,
         data: dict,
-        headers: Mapping[str, object],
+        headers: dict,
         model_response: ModelResponse,
         model: str,
         timeout: float,
         max_retries: int,
         api_base: str | None = None,
         client=None,
-        organization: str | None = None,
+        organization=None,
         litellm_params: Mapping[str, object] | None = None,
     ):
         openai_client: Final = (
@@ -351,6 +346,4 @@ class OpenAITextCompletion(BaseLLM):
             error_response: Final[object] = getattr(e, "response", None)
             if error_headers is None and error_response:
                 error_headers = getattr(error_response, "headers", None)
-            raise OpenAIError(
-                status_code=status_code, message=error_text, headers=error_headers, body=upstream_error_body(e)
-            )
+            raise OpenAIError(status_code=status_code, message=error_text, headers=error_headers)

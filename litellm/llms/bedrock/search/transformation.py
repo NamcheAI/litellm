@@ -39,7 +39,6 @@ from typing import Final
 import httpx
 from pydantic import TypeAdapter
 
-from litellm.litellm_core_utils.core_helpers import SupportsGet, require_get
 from litellm.litellm_core_utils.litellm_logging import Logging as LiteLLMLoggingObj
 from litellm.llms.base_llm.search.transformation import (
     BaseSearchConfig,
@@ -176,7 +175,7 @@ class AgentCoreSearchConfig(BaseSearchConfig, BaseAWSLLM):
         api_key: str | None = None,
         api_base: str | None = None,
         **kwargs: object,  # kwargs-ok: BaseSearchConfig.validate_environment forwards provider-specific extras
-    ) -> dict[str, object]:  # mutable-ok: the handler passes these headers straight to httpx, which wants a dict
+    ) -> dict:  # mutable-ok: the handler passes these headers straight to httpx, which wants a dict
         """
         Set MCP transport headers. Per the MCP Streamable HTTP transport spec,
         the client MUST accept both application/json and text/event-stream, and
@@ -214,7 +213,7 @@ class AgentCoreSearchConfig(BaseSearchConfig, BaseAWSLLM):
         query: str | list[str],  # mutable-ok: BaseSearchConfig accepts a list of queries
         optional_params: dict,  # mutable-ok: BaseSearchConfig passes optional params as a dict
         **kwargs: object,  # kwargs-ok: BaseSearchConfig.transform_search_request forwards provider-specific extras
-    ) -> dict[str, object]:  # mutable-ok: the JSON-RPC body is serialized as a JSON object
+    ) -> dict:  # mutable-ok: the JSON-RPC body is serialized as a JSON object
         """
         Transform Search request to an MCP tools/call request.
 
@@ -409,14 +408,14 @@ class AgentCoreSearchConfig(BaseSearchConfig, BaseAWSLLM):
 
         return SearchResponse(results=results, object="search")
 
-    def _tool_error_message(self, response_json: Mapping[str, object] | SupportsGet) -> str:
+    def _tool_error_message(self, response_json: Mapping[str, object]) -> str:
         texts: Final = tuple(
             text for block in self._text_blocks(response_json) if isinstance(text := block.get("text"), str)
         )
         return " ".join(texts) if texts else json.dumps(response_json.get("result"))[:500]
 
     @staticmethod
-    def _text_blocks(response_json: Mapping[str, object] | SupportsGet) -> tuple[Mapping[str, object], ...]:
+    def _text_blocks(response_json: Mapping[str, object]) -> tuple[Mapping[str, object], ...]:
         result: Final = response_json.get("result")
         content: Final = result.get("content") if isinstance(result, dict) else None
         if not isinstance(content, Sequence) or isinstance(content, (str, bytes)):
@@ -424,7 +423,7 @@ class AgentCoreSearchConfig(BaseSearchConfig, BaseAWSLLM):
         return tuple(block for block in content if isinstance(block, dict) and block.get("type") == "text")
 
     @staticmethod
-    def _parse_mcp_body(raw_response: httpx.Response) -> Mapping[str, object] | SupportsGet:
+    def _parse_mcp_body(raw_response: httpx.Response) -> Mapping[str, object]:
         """
         Parse a JSON or SSE-framed (Streamable HTTP transport) MCP response.
 
@@ -434,7 +433,7 @@ class AgentCoreSearchConfig(BaseSearchConfig, BaseAWSLLM):
         """
         text: Final = raw_response.text
         if not text.lstrip().startswith(_SSE_LINE_PREFIXES):
-            return require_get(_JSON_VALUE.validate_python(raw_response.json()))
+            return raw_response.json()
 
         events: Final = tuple(_iter_sse_events(text))
         response_event: Final = next(

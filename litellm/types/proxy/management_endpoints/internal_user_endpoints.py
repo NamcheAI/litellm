@@ -24,9 +24,9 @@ class InsensitiveContains(TypedDict):
 
 
 class UserSearchWhere(TypedDict):
-    """Case-insensitive partial-match predicates for user search."""
+    """Prisma filter behind `/user/list?search=`: user_id or user_email contains the term, case-insensitive."""
 
-    OR: ReadOnly[tuple[Mapping[Literal["user_id", "user_email", "user_alias"], InsensitiveContains], ...]]
+    OR: ReadOnly[tuple[Mapping[Literal["user_id", "user_email"], InsensitiveContains], ...]]
 
 
 class UserListResponse(LiteLLMBaseModel):

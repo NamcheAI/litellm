@@ -1,5 +1,4 @@
 import json
-from collections.abc import Mapping
 from typing import Final, Literal
 
 from pydantic import TypeAdapter
@@ -19,7 +18,7 @@ _DECODED_JSON: Final = TypeAdapter(object)
 
 
 class CohereError(BaseLLMException):
-    def __init__(self, status_code: int, message: str) -> None:
+    def __init__(self, status_code, message):
         super().__init__(status_code=status_code, message=message)
 
 
@@ -51,14 +50,14 @@ class CohereModelInfo(BaseLLMModelInfo):
 
     def validate_environment(
         self,
-        headers: Mapping[str, object],
+        headers: dict,
         model: str,
         messages: list[AllMessageValues],
-        optional_params: Mapping[str, object],
-        litellm_params: Mapping[str, object],
+        optional_params: dict,
+        litellm_params: dict,
         api_key: str | None = None,
         api_base: str | None = None,
-    ) -> dict[str, object]:
+    ) -> dict:
         return {}
 
     @staticmethod
@@ -124,7 +123,7 @@ class ModelResponseIterator:
     def __init__(self, streaming_response, sync_stream: bool, json_mode: bool | None = False):
         self.streaming_response = streaming_response
         self.response_iterator = self.streaming_response
-        self.content_blocks: list[object] = []
+        self.content_blocks: list = []
         self.tool_index = -1
         self.json_mode = json_mode
 
@@ -164,10 +163,10 @@ class ModelResponseIterator:
             raise ValueError(f"Failed to decode JSON from chunk: {chunk}")
 
     # Sync iterator
-    def __iter__(self) -> "ModelResponseIterator":
+    def __iter__(self):
         return self
 
-    def __next__(self) -> GenericStreamingChunk:
+    def __next__(self):
         try:
             chunk: Final = self.response_iterator.__next__()
         except StopIteration:
@@ -201,11 +200,11 @@ class ModelResponseIterator:
         raise AttributeError(f"{type(data_json).__name__!r} object has no attribute 'get'", name="get", obj=data_json)
 
     # Async iterator
-    def __aiter__(self) -> "ModelResponseIterator":
+    def __aiter__(self):
         self.async_response_iterator = self.streaming_response.__aiter__()
         return self
 
-    async def __anext__(self) -> GenericStreamingChunk:
+    async def __anext__(self):
         try:
             chunk: Final = await self.async_response_iterator.__anext__()
         except StopAsyncIteration:
@@ -227,7 +226,7 @@ class CohereV2ModelResponseIterator:
     def __init__(self, streaming_response, sync_stream: bool, json_mode: bool | None = False):
         self.streaming_response = streaming_response
         self.response_iterator = self.streaming_response
-        self.content_blocks: list[object] = []
+        self.content_blocks: list = []
         self.tool_index = -1
         self.json_mode = json_mode
         self.tool_call_indexes_with_arguments: frozenset[int] = frozenset()
@@ -367,10 +366,10 @@ class CohereV2ModelResponseIterator:
             raise ValueError(f"Failed to parse v2 chunk: {e}, chunk: {chunk}")
 
     # Sync iterator
-    def __iter__(self) -> "CohereV2ModelResponseIterator":
+    def __iter__(self):
         return self
 
-    def __next__(self) -> GenericStreamingChunk:
+    def __next__(self):
         try:
             chunk: Final = self.response_iterator.__next__()
         except StopIteration:
@@ -406,11 +405,11 @@ class CohereV2ModelResponseIterator:
         )
 
     # Async iterator
-    def __aiter__(self) -> "CohereV2ModelResponseIterator":
+    def __aiter__(self):
         self.async_response_iterator = self.streaming_response.__aiter__()
         return self
 
-    async def __anext__(self) -> GenericStreamingChunk:
+    async def __anext__(self):
         try:
             chunk: Final = await self.async_response_iterator.__anext__()
         except StopAsyncIteration:

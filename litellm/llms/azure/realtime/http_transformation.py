@@ -48,10 +48,10 @@ class AzureRealtimeHTTPConfig(BaseRealtimeHTTPConfig):
 
     def validate_environment(
         self,
-        headers: Mapping[str, object],
+        headers: dict,
         model: str,
         api_key: str | None = None,
-    ) -> dict[str, object]:
+    ) -> dict:
         validated_headers: Final = {
             **headers,
             "Content-Type": "application/json",

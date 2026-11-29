@@ -58,7 +58,7 @@ class InfinityRerankConfig(CohereRerankConfig):
         self,
         api_base: str | None,
         model: str,
-        optional_params: Mapping[str, object] | None = None,
+        optional_params: dict | None = None,
     ) -> str:
         if api_base is None:
             raise ValueError("api_base is required for Infinity rerank")
@@ -66,16 +66,16 @@ class InfinityRerankConfig(CohereRerankConfig):
 
     def validate_environment(
         self,
-        headers: Mapping[str, object],
+        headers: dict,
         model: str,
         api_key: str | None = None,
-        optional_params: Mapping[str, object] | None = None,
+        optional_params: dict | None = None,
         litellm_params: Mapping[str, object] | None = None,
-    ) -> dict[str, object]:
+    ) -> dict:
         if api_key is None:
             api_key = get_secret_str("INFINITY_API_KEY") or get_secret_str("INFINITY_API_KEY") or litellm.infinity_key
 
-        default_headers: Final[dict[str, object]] = {
+        default_headers: Final = {
             "Authorization": f"Bearer {api_key}",
             "accept": "application/json",
             "content-type": "application/json",
@@ -95,9 +95,9 @@ class InfinityRerankConfig(CohereRerankConfig):
         model_response: RerankResponse,
         logging_obj: LiteLLMLoggingObj,
         api_key: str | None = None,
-        request_data: Mapping[str, object] = {},
-        optional_params: Mapping[str, object] = {},
-        litellm_params: Mapping[str, object] = {},
+        request_data: dict = {},
+        optional_params: dict = {},
+        litellm_params: dict = {},
     ) -> RerankResponse:
         """
         Transform Infinity rerank response
